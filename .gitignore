@@ -1,0 +1,11 @@
+# Environment & secrets
+.env
+
+# Backups & operational logs
+backups/
+logs/
+*.sql
+*.dump
+*.bak
+*.tmp
+.ops.lock
