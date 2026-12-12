@@ -1,0 +1,83 @@
+# Optional observability overlay for eWapp Identity Platform.
+# Exposes Prometheus locally on 127.0.0.1:9090 (never public) and scrapes internal
+# metrics from zitadel-api (/debug/metrics), Traefik (:8082/metrics), and PostgreSQL.
+#
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.observability.yml --profile observability up -d
+#   # With OTel trace collector too:
+#   docker compose -f docker-compose.yml -f docker-compose.observability.yml --profile observability --profile tracing up -d
+
+services:
+  postgres-exporter:
+    image: ${POSTGRES_EXPORTER_IMAGE:-prometheuscommunity/postgres-exporter:v0.16.0}
+    profiles: ["observability"]
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 64
+    environment:
+      DATA_SOURCE_URI: "${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/${POSTGRES_DB}?sslmode=${POSTGRES_SSL_MODE:-disable}"
+      DATA_SOURCE_USER: "${POSTGRES_ADMIN_USER}"
+      DATA_SOURCE_PASS: "${POSTGRES_ADMIN_PASSWORD}"
+    networks:
+      - zitadel
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  prometheus:
+    image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.2.1}
+    profiles: ["observability"]
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    cpus: 0.5
+    pids_limit: 128
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-15d}
+      - --web.enable-lifecycle
+    ports:
+      - "${PROMETHEUS_BIND_IP:-127.0.0.1}:${PROMETHEUS_PUBLISHED_PORT:-9090}:9090"
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus:rw
+    networks:
+      - zitadel
+    depends_on:
+      - proxy
+      - zitadel-api
+      - postgres-exporter
+
+  otel-collector:
+    image: ${OTEL_COLLECTOR_IMAGE:-otel/opentelemetry-collector-contrib:0.120.0}
+    profiles: ["tracing"]
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    command:
+      - --config=/etc/otelcol-contrib/config.yaml
+    volumes:
+      - ./observability/otel-collector.yml:/etc/otelcol-contrib/config.yaml:ro
+    networks:
+      - zitadel
+
+volumes:
+  prometheus-data:

@@ -1,0 +1,86 @@
+# Traefik v3 dynamic routing configuration for eWapp Identity Platform.
+# Replaces Docker socket discovery so Traefik needs zero access to /var/run/docker.sock.
+# Uses Go templates ({{ env "ZITADEL_DOMAIN" }}) evaluated from the container environment.
+
+http:
+  middlewares:
+    zitadel-root-rewrite:
+      replacePath:
+        path: /ui/v2/login/
+
+    zitadel-strip-api:
+      stripPrefix:
+        prefixes:
+          - /api
+        forceSlash: false
+
+    zitadel-security-headers:
+      headers:
+        contentTypeNosniff: true
+        referrerPolicy: strict-origin-when-cross-origin
+        customResponseHeaders:
+          X-Frame-Options: SAMEORIGIN
+          Permissions-Policy: "camera=(), microphone=(), geolocation=()"
+
+    zitadel-login-ratelimit:
+      rateLimit:
+        average: 60
+        burst: 120
+        period: 1m
+        sourceCriterion:
+          ipStrategy:
+            depth: 1
+
+  routers:
+    zitadel-root-web:
+      rule: 'Host(`{{ env "ZITADEL_DOMAIN" }}`) && Path(`/`)'
+      entryPoints:
+        - web
+      middlewares:
+        - zitadel-root-rewrite
+        - zitadel-security-headers
+        - zitadel-login-ratelimit
+      service: zitadel-login
+      priority: 400
+
+    zitadel-login-web:
+      rule: 'Host(`{{ env "ZITADEL_DOMAIN" }}`) && PathPrefix(`/ui/v2/login`)'
+      entryPoints:
+        - web
+      middlewares:
+        - zitadel-security-headers
+        - zitadel-login-ratelimit
+      service: zitadel-login
+      priority: 250
+
+    zitadel-api-alias-web:
+      rule: 'Host(`{{ env "ZITADEL_DOMAIN" }}`) && PathPrefix(`/api`)'
+      entryPoints:
+        - web
+      middlewares:
+        - zitadel-strip-api
+        - zitadel-security-headers
+      service: zitadel-api
+      priority: 200
+
+    zitadel-canonical-web:
+      rule: 'Host(`{{ env "ZITADEL_DOMAIN" }}`) && !PathPrefix(`/ui/v2/login`) && !PathPrefix(`/api`) && !PathPrefix(`/debug/metrics`) && !Path(`/`)'
+      entryPoints:
+        - web
+      middlewares:
+        - zitadel-security-headers
+      service: zitadel-api
+      priority: 100
+
+  services:
+    zitadel-api:
+      loadBalancer:
+        passHostHeader: true
+        servers:
+          - url: "h2c://zitadel-api:8080"
+
+    zitadel-login:
+      loadBalancer:
+        passHostHeader: true
+        servers:
+          - url: "http://zitadel-login:3000"

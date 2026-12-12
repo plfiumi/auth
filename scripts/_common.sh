@@ -2,10 +2,11 @@
 # Shared helpers for ewapp-identity operational scripts.
 set -euo pipefail
 
+# shellcheck disable=SC2034
 SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPTS_DIR}/.." && pwd)"
 ENV_FILE="${PROJECT_DIR}/.env"
-COMPOSE_FILE="${PROJECT_DIR}/docker-compose.yml"
+COMPOSE_FILE_DEFAULT="${PROJECT_DIR}/docker-compose.yml"
 
 if [[ ! -f "${ENV_FILE}" ]]; then
   echo "[ERROR] Missing ${ENV_FILE}. Copy .env.example to .env and configure secrets first." >&2
@@ -33,19 +34,40 @@ load_env_file() {
 
 load_env_file
 
+# shellcheck disable=SC2034
 BACKUP_DIR="${BACKUP_DIR:-/opt/ewapp-identity/backups}"
+# shellcheck disable=SC2034
 BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-7}"
+# shellcheck disable=SC2034
 BACKUP_MIN_KEEP="${BACKUP_MIN_KEEP:-5}"
+# shellcheck disable=SC2034
 PRE_UPDATE_BACKUP_RETENTION_DAYS="${PRE_UPDATE_BACKUP_RETENTION_DAYS:-30}"
+# shellcheck disable=SC2034
 BACKUP_RCLONE_REMOTE="${BACKUP_RCLONE_REMOTE:-}"
+# shellcheck disable=SC2034
+BACKUP_AGE_RECIPIENT="${BACKUP_AGE_RECIPIENT:-}"
+# shellcheck disable=SC2034
+BACKUP_AGE_IDENTITY_FILE="${BACKUP_AGE_IDENTITY_FILE:-}"
+# shellcheck disable=SC2034
+BACKUP_ENCRYPTION_REQUIRED="${BACKUP_ENCRYPTION_REQUIRED:-false}"
 OPS_LOG_DIR="${OPS_LOG_DIR:-/var/log/ewapp-identity}"
 OPS_LOG_MAX_BYTES="${OPS_LOG_MAX_BYTES:-10485760}"
 OPS_LOG_KEEP="${OPS_LOG_KEEP:-10}"
+# shellcheck disable=SC2034
 DOCKER_PRUNE_UNTIL="${DOCKER_PRUNE_UNTIL:-168h}"
+# shellcheck disable=SC2034
+DOCKER_PRUNE_SCOPE="${DOCKER_PRUNE_SCOPE:-project}"
+# shellcheck disable=SC2034
 DISK_WARN_PERCENT="${DISK_WARN_PERCENT:-85}"
+# shellcheck disable=SC2034
 AUTO_UPDATE_ALLOW_MAJOR="${AUTO_UPDATE_ALLOW_MAJOR:-false}"
+# shellcheck disable=SC2034
 AUTO_ROLLBACK_ON_FAILURE="${AUTO_ROLLBACK_ON_FAILURE:-true}"
 ALERT_WEBHOOK_URL="${ALERT_WEBHOOK_URL:-}"
+# shellcheck disable=SC2034
+GITHUB_TOKEN="${GITHUB_TOKEN:-}"
+# shellcheck disable=SC2034
+SMOKE_TEST_TIMEOUT="${SMOKE_TEST_TIMEOUT:-15}"
 
 # Ensure log directory is writable; fall back to project-local ./logs if not running as root.
 if ! mkdir -p "${OPS_LOG_DIR}" 2>/dev/null || [[ ! -w "${OPS_LOG_DIR}" ]]; then
@@ -70,7 +92,22 @@ die() {
 }
 
 dc() {
-  docker compose --project-directory "${PROJECT_DIR}" -f "${COMPOSE_FILE}" --env-file "${ENV_FILE}" "$@"
+  local -a compose_args=(--project-directory "${PROJECT_DIR}" --env-file "${ENV_FILE}")
+  if [[ -n "${COMPOSE_FILE:-}" ]]; then
+    local -a files=()
+    local item
+    IFS=':' read -r -a files <<< "${COMPOSE_FILE}"
+    for item in "${files[@]}"; do
+      [[ -z "${item}" ]] && continue
+      if [[ "${item}" != /* ]]; then
+        item="${PROJECT_DIR}/${item}"
+      fi
+      compose_args+=(-f "${item}")
+    done
+  else
+    compose_args+=(-f "${COMPOSE_FILE_DEFAULT}")
+  fi
+  docker compose "${compose_args[@]}" "$@"
 }
 
 require_docker_access() {
@@ -107,6 +144,24 @@ send_alert() {
   payload="{\"text\":\"[ewapp-identity][${host}][${severity}] ${escaped}\",\"content\":\"[ewapp-identity][${host}][${severity}] ${escaped}\"}"
 
   curl -fsS -m 10 -H "Content-Type: application/json" -d "${payload}" "${ALERT_WEBHOOK_URL}" >/dev/null 2>&1 || true
+}
+
+sha256_file() {
+  local target="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "${target}" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "${target}" | awk '{print $1}'
+  else
+    die "Neither 'sha256sum' nor 'shasum' is available to compute checksums."
+  fi
+}
+
+meta_get() {
+  local meta_file="$1"
+  local key="$2"
+  [[ -f "${meta_file}" ]] || return 0
+  awk -F'=' -v k="${key}" '$1 == k {sub(/^[^=]*=/, ""); print; exit}' "${meta_file}"
 }
 
 rotate_ops_logs() {

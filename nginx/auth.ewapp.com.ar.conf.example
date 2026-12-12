@@ -1,0 +1,102 @@
+# Host Nginx reverse proxy template for eWapp Identity Platform (ZITADEL v4)
+#
+# Installation (Ubuntu/Debian):
+#   sudo cp nginx/auth.ewapp.com.ar.conf.example /etc/nginx/sites-available/auth.ewapp.com.ar.conf
+#   # Adjust server_name, ssl_certificate paths, and upstream port if customized
+#   sudo ln -s /etc/nginx/sites-available/auth.ewapp.com.ar.conf /etc/nginx/sites-enabled/
+#   sudo nginx -t && sudo systemctl reload nginx
+
+# Rate limiting zones (place in http{} context; safe in sites-available when included inside http{})
+limit_req_zone $binary_remote_addr zone=ewapp_auth_general:10m rate=30r/s;
+limit_req_zone $binary_remote_addr zone=ewapp_auth_sensitive:10m rate=20r/m;
+limit_req_status 429;
+
+upstream ewapp_zitadel_traefik {
+    server 127.0.0.1:8080;
+    keepalive 32;
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name auth.ewapp.com.ar;
+
+    # Allow ACME HTTP-01 challenges (Certbot / Let's Encrypt)
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+        default_type "text/plain";
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name auth.ewapp.com.ar;
+
+    # TLS certificates (managed by Certbot or your PKI)
+    ssl_certificate     /etc/letsencrypt/live/auth.ewapp.com.ar/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/auth.ewapp.com.ar/privkey.pem;
+
+    # Modern TLS settings
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;
+    ssl_prefer_server_ciphers off;
+    ssl_session_timeout 1d;
+    ssl_session_cache shared:EWAPP_SSL:10m;
+    ssl_session_tickets off;
+
+    # Security headers (TLS-level HSTS belongs at the TLS terminator)
+    add_header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+    # Sizing for OIDC/SAML tokens, large headers, and avatar uploads
+    client_max_body_size 10m;
+    proxy_buffer_size 128k;
+    proxy_buffers 4 256k;
+    proxy_busy_buffers_size 256k;
+    large_client_header_buffers 4 32k;
+
+    # Common upstream proxy headers
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Port 443;
+
+    proxy_connect_timeout 15s;
+    proxy_send_timeout 60s;
+    proxy_read_timeout 60s;
+
+    # Block external access to internal debug/metrics endpoints
+    location ^~ /debug/ {
+        return 403;
+    }
+
+    # Stricter brute-force / credential-stuffing rate limit on token & session endpoints
+    location ~ ^/(oauth/v2/token|zitadel\.session\.v2\.SessionService/|v2/sessions) {
+        limit_req zone=ewapp_auth_sensitive burst=20 nodelay;
+        proxy_pass http://ewapp_zitadel_traefik;
+    }
+
+    # Login V2 UI (higher burst for Next.js static chunks & RSC requests)
+    location ^~ /ui/v2/login {
+        limit_req zone=ewapp_auth_general burst=60 nodelay;
+        proxy_pass http://ewapp_zitadel_traefik;
+    }
+
+    # All other ZITADEL routes (OIDC, SAML, Console, gRPC-Web, API)
+    location / {
+        limit_req zone=ewapp_auth_general burst=60 nodelay;
+        proxy_pass http://ewapp_zitadel_traefik;
+    }
+}

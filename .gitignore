@@ -1,11 +1,23 @@
 # Environment & secrets
 .env
+secrets/
 
 # Backups & operational logs
 backups/
 logs/
 *.sql
 *.dump
+*.dump.age
+*.dump.gpg
+*.meta
+*.sha256
 *.bak
 *.tmp
 .ops.lock
+
+# Terraform local state & provider cache
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/*.tfvars
+!terraform/*.tfvars.example

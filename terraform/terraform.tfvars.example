@@ -1,0 +1,16 @@
+zitadel_domain           = "auth.ewapp.com.ar"
+zitadel_port             = "443"
+zitadel_insecure         = false
+zitadel_jwt_profile_file = "../secrets/zitadel-terraform-sa.json"
+
+org_name     = "eWapp"
+project_name = "eWapp Platform"
+web_app_name = "eWapp Web"
+
+oidc_redirect_uris = [
+  "https://app.ewapp.com.ar/auth/callback",
+]
+
+oidc_post_logout_redirect_uris = [
+  "https://app.ewapp.com.ar/",
+]

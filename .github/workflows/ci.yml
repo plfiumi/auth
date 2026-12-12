@@ -1,0 +1,70 @@
+name: CI Validation
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Bash syntax check
+        run: |
+          for script in scripts/*.sh; do
+            echo "Checking syntax: ${script}"
+            bash -n "${script}"
+          done
+
+      - name: ShellCheck operational scripts
+        run: shellcheck -x -S warning scripts/*.sh
+
+      - name: Validate Docker Compose configurations
+        run: |
+          docker compose --env-file .env.example -f docker-compose.yml config -q
+          mkdir -p secrets && printf '0123456789abcdef0123456789abcdef' > secrets/zitadel_masterkey
+          docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.secrets.yml config -q
+          docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.observability.yml --profile observability --profile tracing config -q
+          rm -rf secrets
+
+      - name: Validate YAML files
+        run: |
+          python3 -c '
+          import yaml, glob
+          for path in ["traefik/dynamic.yml"] + sorted(glob.glob("observability/*.yml")):
+              with open(path, "r", encoding="utf-8") as fh:
+                  yaml.safe_load(fh)
+              print(f"OK: {path}")
+          '
+
+      - name: Verify automation dry-run (systemd & cron)
+        run: |
+          cp .env.example .env
+          chmod 600 .env
+          bash scripts/install-automation.sh --mode systemd --with-dr-drill --dry-run >/dev/null
+          bash scripts/install-automation.sh --mode cron --with-dr-drill --dry-run >/dev/null
+          rm -f .env
+
+      - name: Check .env.example has no domain typos
+        run: |
+          ! grep -E '\.com\.a([^r]|$)' .env.example
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
