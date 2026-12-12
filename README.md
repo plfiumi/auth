@@ -18,7 +18,7 @@ Consulta el **[Centro de Documentación (`docs/README.md`)](docs/README.md)** pa
 | **Integración** | [Guía de Integración de Aplicaciones (1P y 3P)](docs/functional/02-guia-integracion-aplicaciones.md) | Flujos OIDC/PKCE/M2M/SAML, contrato de claims JWT, ejemplos TypeScript & Python, onboarding y rate limits. |
 | **Arquitectura** | [Arquitectura Técnica y ADRs (`ADR-001`..`008`)](docs/technical/01-arquitectura-tecnica.md) | Diagramas C4, routing Nginx→Traefik→ZITADEL, límites de recursos, tuning PostgreSQL 17 y referencia `.env`. |
 | **Seguridad** | [Seguridad, Threat Model STRIDE y Hardening](docs/technical/02-seguridad-y-hardening.md) | Defensa en profundidad (6 capas), matriz de contenedores, custodia de `ZITADEL_MASTERKEY` y compliance. |
-| **Operaciones** | [Manual SRE, Observabilidad, Runbooks y DR](docs/technical/03-operaciones-runbooks-y-dr.md) | Catálogo de scripts, Systemd Timers, Prometheus/OTel, alertas y Runbooks `RB-01`..`RB-08`. |
+| **Operaciones** | [Manual SRE, Observabilidad, Runbooks y DR](docs/technical/03-operaciones-runbooks-y-dr.md) | Matriz de features administrables, scripts, Systemd Timers, Prometheus/Alertmanager y Runbooks `RB-01`..`RB-11`. |
 | **Auditoría** | [Auditoría Integral Baseline (`EWAPP-IAM-AUD-2026-01`)](docs/audits/01-auditoria-integral-tecnica-seguridad-operativa.md) | Scorecard de madurez (**84.4/100** post-Ronda 1), 18 hallazgos forenses (`AUD-001`..`AUD-018`) y seguimiento. |
 | **Escalabilidad** | [Plan Maestro de Escalabilidad (Fases 1 a 4)](docs/scalability/01-plan-escalabilidad-y-roadmap.md) | Modelado de capacidad (25k → >1M MAU), HA Zero-Downtime, motor de licencias, Kubernetes y *Scale Triggers*. |
 | **Cambios** | [CHANGELOG.md](CHANGELOG.md) | Historial completo desde `v1.0.0`, notas de migración y política SemVer. |
@@ -221,7 +221,7 @@ Consulta [terraform/README.md](terraform/README.md) para el starter declarativo 
 │   ├── technical/
 │   │   ├── 01-arquitectura-tecnica.md      # C4, topología, routing, Postgres tuning, .env y ADRs
 │   │   ├── 02-seguridad-y-hardening.md     # Defensa en profundidad, STRIDE, secretos y compliance
-│   │   └── 03-operaciones-runbooks-y-dr.md # Manual SRE, observabilidad, alertas y Runbooks RB-01..RB-08
+│   │   └── 03-operaciones-runbooks-y-dr.md # Manual SRE, matriz admin, observabilidad y Runbooks RB-01..RB-11
 │   ├── audits/
 │   │   └── 01-auditoria-integral-tecnica-seguridad-operativa.md # Auditoría baseline (18 hallazgos + plan 30/60/90d)
 │   └── scalability/

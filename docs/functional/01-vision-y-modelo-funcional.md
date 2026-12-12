@@ -216,7 +216,7 @@ stateDiagram-v2
 | **RNF-03** | **Seguridad de Transporte** | TLS 1.2/1.3 moderno con HSTS preload en perímetro; TLS interno en despliegues multi-nodo. | Perímetro Nginx TLS 1.2/1.3 + HSTS; red interna Docker sin TLS. | Habilitar TLS Postgres/ZITADEL en Fase 2. |
 | **RNF-04** | **Recuperación (RPO / RTO)** | Fase 1: RPO ≤ 24h (15m con PITR), RTO ≤ 30 min. Fase 2+: RPO ≤ 5 min, RTO ≤ 10 min. | Backup diario `pg_dump` (RPO 24h); simulacro DR mensual automatizado. | Activar WAL archiving / pgBackRest en Fase 1. |
 | **RNF-05** | **Confidencialidad de Backups** | 100% de backups locales y offsite cifrados asimétricamente (`age`) con clave privada offline. | Soportado pero deshabilitado por defecto (`BACKUP_ENCRYPTION_REQUIRED=false`). | Exigir `BACKUP_ENCRYPTION_REQUIRED=true` en prod. |
-| **RNF-06** | **Observabilidad y Alertas** | Métricas scrapeadas + alertas ruteadas en <2 min a canal de guardia. | Prometheus + `alerts.yml` presentes, **sin Alertmanager** conectado. | Desplegar Alertmanager + webhook/PagerDuty (ver **AUD-005**). |
+| **RNF-06** | **Observabilidad y Alertas** | Métricas scrapeadas + alertas ruteadas en <2 min a canal de guardia. | Prometheus + Alertmanager + Blackbox Exporter + 7 reglas activos (`v1.1.1+`). | Configurar URL de webhook real en `observability/alertmanager.yml` y sumar Grafana. |
 | **RNF-07** | **Auditabilidad y Retención** | Retención inmutable ≥ 365 días de logs de autenticación y cambios IAM. | Logs locales `json-file` (100 MB/contenedor). | Shipping a Loki/SIEM en Fase 2. |
 
 ---

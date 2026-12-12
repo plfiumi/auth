@@ -26,32 +26,31 @@ Al centralizar **todas** las aplicaciones propias y licenciadas de eWapp en una 
 
 ---
 
-## 2. Análisis de Cuellos de Botella Actuales (Baseline `ef43b15`)
+## 2. Análisis de Cuellos de Botella Actuales (Post-`v1.1.1`)
 
 | Componente Actual | Límite / Configuración Actual | Cuello de Botella Proyectado | Señal de Alerta (Scale Trigger) |
 | :--- | :--- | :--- | :--- |
-| **Host Nginx `limit_req`** | `20r/m` (`burst=20`) en `/oauth/v2/token` (`nginx/...conf.example#L11`) | Bloquea backends BFF/M2M y clientes detrás de NAT corporativo a partir de ~20 usuarios concurrentes. | Incremento de HTTP `429` en logs Nginx/Traefik. |
-| **PostgreSQL Single Container** | `1g` RAM, `1.5` vCPU, `max_connections=100`, `shared_buffers=256MB` | Saturación de conexiones y contención de escritura en `eventstore.events2` y actualizaciones de proyecciones. | `PostgresHighConnections > 80%` o CPU PG > 70% sostenido o queries > 500ms frecuentes. |
+| **Proxy Perimetral `limit_req`** | `120r/m` (`burst=60`) en `/oauth/v2/token` y `20r/m` en sesiones (`v1.1.1+`) | Adecuado para Tier 1; requiere exención `geo` o ajuste si un BFF supera 120 tokens/min desde una misma IP. | Incremento de HTTP `429` en logs Nginx/Traefik. |
+| **PostgreSQL Single Container** | `1g` RAM, `1.5` vCPU, `max_connections=100`, pool ZITADEL `25`/`10`, `shared_buffers=256MB` | Saturación de conexiones y contención de escritura en `eventstore.events2` y actualizaciones de proyecciones. | `PostgresHighConnections > 80%` o CPU PG > 70% sostenido o queries > 500ms frecuentes. |
 | **Crecimiento de `eventstore.events2`** | Append-only sin particionamiento ni archivado de eventos antiguos | Aumento progresivo de tiempos de `VACUUM`, tamaño de backups `pg_dump` y duración de DR restore. | Base de datos > `10 GB` o tiempo de `backup.sh` > 10 minutos. |
-| **`zitadel-api` / `zitadel-login` (1 réplica)** | `1g` / `512m` RAM, instancia única | SPOF y corte total durante `update.sh` (línea 223 detiene servicios para migrar). | Necesidad de SLA comercial B2B ≥ 99.95% o >10 apps productivas dependientes. |
-| **Backups `pg_dump` Diarios** | 1 snapshot/día a las `02:30 UTC` | RPO de hasta 24h inaceptable para plataforma con altas frecuentes de usuarios y licencias. | Incorporación del primer cliente enterprise B2B con contrato SLA. |
-| **Observabilidad Sin Alertmanager / SIEM** | Prometheus local en `127.0.0.1:9090`, `json-file` 100 MB | Ceguera ante degradación progresiva y falta de pista de auditoría de largo plazo. | Inmediato (bloqueante para producción formal). |
+| **`zitadel-api` / `zitadel-login` (1 réplica)** | `1g` / `512m` RAM, instancia única | SPOF y ventana de corte controlada durante `update.sh` (hoy sin cortes desatendidos gracias a `--check`). | Necesidad de SLA comercial B2B ≥ 99.95% o >10 apps productivas dependientes. |
+| **Backups `pg_dump` Diarios** | 1 snapshot cifrado `age`/día a las `02:30 UTC` | RPO de hasta 24h inaceptable para plataforma con altas frecuentes de usuarios y licencias. | Incorporación del primer cliente enterprise B2B con contrato SLA. |
+| **Logs Locales sin SIEM / Grafana** | Prometheus + Alertmanager + Blackbox activos (`v1.1.1+`), pero `json-file` local de 100 MB | Falta pista de auditoría centralizada a 365 días y dashboards visuales persistentes. | Requisito de auditoría enterprise / SOC 2 / Ley 25.326. |
 
 ---
 
 ## 3. Hoja de Ruta Arquitectónica en 4 Fases
 
-### Fase 1 — Hardening Total & Zero-Gap Production (Q1 | Meses 1–2)
+### Fase 1 — Hardening Total & Zero-Gap Production (Q1 | Meses 1–2 — *Mayormente Completada en `v1.1.1`*)
 
 **Objetivo:** Consolidar la topología single-host existente eliminando todos los hallazgos críticos y altos de la Auditoría Baseline sin complejidad prematura de Kubernetes.
 
-- **Alerting y Visibilidad Real:** incorporar `Alertmanager` + `Blackbox Exporter` + `Node Exporter` + `Grafana` al overlay `docker-compose.observability.yml`, enviando alertas en tiempo real a Slack/PagerDuty y monitoreando vencimiento TLS continuamente.
+- **Alerting y Visibilidad Real:** *(Hecho en `v1.1.1`)* `Alertmanager` + `Blackbox Exporter` + 7 reglas + `ZITADEL_OBS_METRIC_EXPORTER_TYPE=prometheus`. *(Pendiente Fase 1)*: configurar webhook productivo en `observability/alertmanager.yml` + agregar `Node Exporter` y `Grafana`.
 - **Endurecimiento de Datos y Backups:**
-  - Exigir `BACKUP_ENCRYPTION_REQUIRED=true` + copia offsite `rclone` (S3/R2/GCS con *Object Lock* inmutable).
-  - Introducir **PITR con WAL Archiving** (`pgBackRest` o `WAL-G` hacia S3) bajando RPO de **24 horas a ≤ 15 minutos**.
-  - Crear rol mínimo `pg_monitor` para `postgres-exporter` y corregir `PASSWORDCHANGEREQUIRED="true"`, `--exit-on-error` en `restore.sh` y resolución de rutas en `update.sh`.
-- **Gobierno IAM Base en Terraform:** activar `has_project_check = true` y `project_role_check = true`, agregar `zitadel_login_policy` (MFA/Passkeys), configurar backend remoto cifrado de Terraform y separar estrictamente los ambientes `staging` (`auth-stg.ewapp.com.ar`) y `prod` (`auth.ewapp.com.ar`).
-- **Ajuste de Proxy para Apps Multi-Proyecto:** desacoplar rate limit de `/oauth/v2/token` para tráfico BFF/M2M, deduplicar cabeceras de seguridad Nginx/Traefik, afinar CSP y acotar `TRAEFIK_TRUSTED_IPS`.
+  - *(Hecho en `v1.1.1`)* Rol mínimo `zitadel_exporter` (`pg_monitor`), `PASSWORDCHANGEREQUIRED=true`, `--exit-on-error` en `restore.sh`, `--lock-wait-timeout=30000`, cifrado `age` activo y fix de rutas en `update.sh`/`doctor.sh`.
+  - *(Pendiente Fase 1)*: configurar bucket offsite `BACKUP_RCLONE_REMOTE` (S3/R2/GCS con *Object Lock*) e introducir **PITR con WAL Archiving** (`pgBackRest` o `WAL-G`) bajando RPO de **24 horas a ≤ 15 minutos**.
+- **Gobierno IAM Base en Terraform:** *(Hecho en `v1.1.1`)* `has_project_check = true`, `project_role_check = true`, `zitadel_login_policy` (MFA/Passkeys), `zitadel_project_grant` (`licensed_orgs`) y plantilla de backend remoto S3. *(Pendiente Fase 1)*: activar el backend remoto S3 real y separar ambiente espejo `staging` (`auth-stg.ewapp.com.ar`).
+- **Ajuste de Proxy para Apps Multi-Proyecto:** *(Hecho en `v1.1.1`)* rate limit `/oauth/v2/token` (`120r/m`), deduplicación de cabeceras y `TRAEFIK_TRUSTED_IPS` acotado. *(Pendiente Fase 1)*: aplicar plantilla Nginx en el proxy externo y afinar `Content-Security-Policy`.
 
 **Especificación de Infraestructura Recomendada (Fase 1):** 1 VPS/VM dedicada de 4 vCPU, 8 GB RAM, 100 GB NVMe + Bucket S3/R2 cifrado para backups/WAL + 1 VM espejo de Staging (2 vCPU, 4 GB RAM).
 

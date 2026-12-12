@@ -8,6 +8,12 @@ El formato se basa en [Keep a Changelog 1.1.0](https://keepachangelog.com/es-ES/
 
 ## [Unreleased]
 
+### Fixed (Corregido)
+- **Precedencia de métrica Prometheus en overlay (`docker-compose.observability.yml`):** sustituido `${ZITADEL_INSTRUMENTATION_METRIC_EXPORTER_TYPE:-prometheus}` por `${ZITADEL_OBS_METRIC_EXPORTER_TYPE:-prometheus}` para garantizar que el overlay de observabilidad siempre habilite `/debug/metrics` en `zitadel-api` incluso cuando `.env` base declara `ZITADEL_INSTRUMENTATION_METRIC_EXPORTER_TYPE=none`.
+
+### Changed (Modificado)
+- Sincronización final de `docs/technical/02-seguridad-y-hardening.md`, `docs/functional/01-vision-y-modelo-funcional.md`, `docs/technical/03-operaciones-runbooks-y-dr.md` y `docs/scalability/01-plan-escalabilidad-y-roadmap.md` con el estado post-remediación `v1.1.1+`.
+
 ---
 
 ## [1.1.1] — 2026-12-12

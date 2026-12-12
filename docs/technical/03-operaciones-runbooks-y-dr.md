@@ -7,6 +7,27 @@
 
 ---
 
+## 0. Matriz de Capacidades Administrables (Puntos de Intervención del Operador)
+
+Resumen de **todas las features operativas del proyecto** sobre las que un administrador/operador puede intervenir, activar, tunear o verificar:
+
+| Feature / Capacidad | Dónde se Configura | Activación / Intervención | Verificación | Runbook |
+| :--- | :--- | :--- | :--- | :---: |
+| **Despliegue & Bootstrap Admin** | `.env`, `docker-compose.yml` | `ZITADEL_FIRSTINSTANCE_PASSWORD_CHANGE_REQUIRED=true`, `docker compose up -d --wait` | `./scripts/doctor.sh` + `./scripts/smoke-test.sh` | [RB-01](#rb-01-despliegue-inicial-greenfield--preflight) |
+| **Masterkey como Docker Secret** | `docker-compose.secrets.yml`, `secrets/zitadel_masterkey` | `chown 1000:1000`, `chmod 400`, `COMPOSE_FILE=...:docker-compose.secrets.yml` | `./scripts/doctor.sh` (valida largo 32 y UID `1000`) | [RB-01](#rb-01-despliegue-inicial-greenfield--preflight) |
+| **Actualizaciones de ZITADEL y Rollback** | `.env` (`ZITADEL_VERSION`, `GITHUB_TOKEN`, `AUTO_ROLLBACK_ON_FAILURE`) | `./scripts/update.sh --check` / `--dry-run` / `sudo ./scripts/update.sh --version vX.Y.Z` | `./scripts/smoke-test.sh` + `docker compose ps` | [RB-02](#rb-02-actualización-segura-de-zitadel-y-manejo-de-rollback) |
+| **Backups Cifrados (`age`) y Offsite (`rclone`)** | `.env` (`BACKUP_AGE_RECIPIENT`, `BACKUP_ENCRYPTION_REQUIRED`, `BACKUP_RCLONE_REMOTE`) | `sudo ./scripts/backup.sh --tag manual` + configurar remoto `rclone` | `cat *.meta` + `rclone ls "$BACKUP_RCLONE_REMOTE"` | [RB-03](#rb-03-backup-ad-hoc-cifrado-age-y-sincronización-offsite-rclone) |
+| **Restauración ante Desastres (DR)** | `.env`, backups `.dump` / `.dump.age` | `sudo ./scripts/restore.sh [--identity key.txt] <archivo>` | Smoke test interno automático (`die` ante fallo) | [RB-04](#rb-04-restauración-ante-desastres-disaster-recovery) |
+| **Simulacro Mensual de DR** | `scripts/test-restore.sh` | `sudo ./scripts/test-restore.sh [--identity key.txt]` | Log `DR restore drill PASSED (tables=..., events2=...)` | [RB-05](#rb-05-simulacro-de-dr-sin-afectar-producción) |
+| **Automatización (`systemd` / `cron`)** | `scripts/install-automation.sh` | `sudo ./scripts/install-automation.sh --with-dr-drill [--auto-update]` | `systemctl list-timers 'ewapp-identity-*'` | [Sección 2](#2-calendario-de-automatización-systemd-timers) |
+| **Observabilidad, Alertmanager y Blackbox** | `docker-compose.observability.yml`, `observability/*.yml`, `.env` | Perfil `--profile observability` (+ `--profile tracing`), editar webhook en `alertmanager.yml` | API Prometheus `/api/v1/targets` (6/6 `up`) + prueba alerta | [RB-09](#rb-09-observabilidad-webhooks-de-alertmanager-y-verificación-de-targets) |
+| **Roles PostgreSQL (`zitadel` y `zitadel_exporter`)** | `.env`, `scripts/setup-db-exporter-role.sh` | `sudo ./scripts/setup-db-exporter-role.sh` / `ALTER ROLE` para rotación | Target `postgres -> up` + `zitadel-api` `healthy` | [RB-10](#rb-10-rotación-de-credenciales-postgresql-zitadel-y-zitadel_exporter) |
+| **Proxy TLS (Host Nginx o Proxy Externo)** | `nginx/auth.ewapp.com.ar.conf.example`, `traefik/dynamic.yml`, `.env` | Ajustar `PROXY_HTTP_BIND_IP`, `PROXY_HTTP_PUBLISHED_PORT`, `TRAEFIK_TRUSTED_IPS` y vhost Nginx | `./scripts/smoke-test.sh --external-only` (`/debug/metrics` → `403`/`404`) | [RB-11](#rb-11-operación-detrás-de-host-nginx-local-o-proxy-tls-externo) |
+| **Gobierno Multi-Tenant y Licencias (IaC)** | `terraform/*.tf`, `terraform/terraform.tfvars` | `terraform plan` / `apply` (`licensed_orgs`, `zitadel_project_grant`, `zitadel_login_policy`) | `terraform output` + prueba login con/sin grant | [RB-08](#rb-08-gestión-de-cambios-de-iam-con-terraform) |
+| **Respuesta a Incidentes y Kill Switch** | Consola ZITADEL / API v2 / volumen `zitadel-bootstrap` | Revocar sesiones, desactivar `Project Grant`, rotar `login-client.pat` | Verificación `401`/`403` y auditoría en `eventstore.events2` | [RB-06](#rb-06-respuesta-ante-incidentes-de-seguridad) |
+
+---
+
 ## 1. Catálogo de Scripts Operacionales (`scripts/`)
 
 Todos los scripts cargan `scripts/_common.sh`, que provee:
@@ -101,7 +122,7 @@ docker compose -f docker-compose.yml -f docker-compose.observability.yml --profi
 
 ---
 
-## 5. Runbooks Operacionales (RB-01 a RB-08)
+## 5. Runbooks Operacionales (RB-01 a RB-11)
 
 ### RB-01: Despliegue Inicial Greenfield & Preflight
 
@@ -112,10 +133,10 @@ chmod 600 .env
 # Editar .env: ZITADEL_MASTERKEY (exactamente 32 chars: openssl rand -hex 16),
 # POSTGRES_ADMIN_PASSWORD, ZITADEL_DB_PASSWORD, SMTP_*, BACKUP_AGE_RECIPIENT, ALERT_WEBHOOK_URL.
 
-# 2. (Recomendado Prod) Mover masterkey a Docker secret file
+# 2. (Recomendado Prod) Mover masterkey a Docker secret file (propietario UID 1000 = ZITADEL_UID)
 mkdir -p secrets && chmod 700 secrets
 printf '%s' "$(openssl rand -hex 16)" > secrets/zitadel_masterkey
-chmod 400 secrets/zitadel_masterkey
+chown 1000:1000 secrets/zitadel_masterkey && chmod 400 secrets/zitadel_masterkey
 # Agregar a .env:
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.secrets.yml
 #   ZITADEL_MASTERKEY_HOST_FILE=./secrets/zitadel_masterkey
@@ -163,20 +184,28 @@ sudo ./scripts/update.sh --version v4.14.0
 
 ---
 
-### RB-03: Backup Ad-Hoc, Cifrado `age` y Sincronización Offsite
+### RB-03: Backup Ad-Hoc, Cifrado `age` y Sincronización Offsite (`rclone`)
 
 ```bash
-# Generar par de claves age (hacer UNA VEZ en estación segura offline):
-#   age-keygen -o backup-key.txt
-# Copiar SOLO la clave pública (age1...) a BACKUP_AGE_RECIPIENT en .env.
-# Mantener BACKUP_ENCRYPTION_REQUIRED=true en producción.
+# 1. Generar par de claves age (hacer UNA VEZ en estación segura offline; NO dejar la privada en el server):
+#    age-keygen -o ~/ewapp-backup-age-key.txt
+#    chmod 600 ~/ewapp-backup-age-key.txt
+#    Copiar SOLO la clave pública (age1...) a BACKUP_AGE_RECIPIENT en .env
+#    y fijar BACKUP_ENCRYPTION_REQUIRED=true en producción.
 
-# Ejecutar backup manual verificado
+# 2. (Opcional recomendado) Configurar copia offsite con rclone (S3 / Cloudflare R2 / GCS / B2):
+#    sudo rclone config   # crear remoto, p.ej. 'ewapp-s3'
+#    En .env definir: BACKUP_RCLONE_REMOTE=ewapp-s3:ewapp-backups/zitadel
+#    (doctor.sh bloquea con [FAIL] si BACKUP_RCLONE_REMOTE está activo sin BACKUP_AGE_RECIPIENT)
+
+# 3. Ejecutar backup manual verificado (cifra con age, genera .meta SHA-256 y sube a rclone)
 sudo ./scripts/backup.sh --tag manual
 
-# Inspeccionar metadatos generados
+# 4. Inspeccionar metadatos locales y confirmar copia offsite
 ls -la /opt/ewapp-identity/backups/
 cat /opt/ewapp-identity/backups/zitadel_manual_*.meta
+# Si configuraste rclone:
+sudo rclone ls "$(grep '^BACKUP_RCLONE_REMOTE=' .env | cut -d= -f2-)"
 ```
 
 ---
@@ -264,4 +293,107 @@ terraform plan -out=tfplan
 # Revisar el plan minuciosamente (especialmente destrucciones de proyectos/grants/apps)
 terraform apply tfplan
 rm -f tfplan
+```
+
+---
+
+### RB-09: Observabilidad, Webhooks de Alertmanager y Verificación de Targets
+
+El overlay `docker-compose.observability.yml` fuerza automáticamente `ZITADEL_INSTRUMENTATION_METRIC_EXPORTER_TYPE=prometheus` (mediante `ZITADEL_OBS_METRIC_EXPORTER_TYPE`) incluso si `.env` tiene `none` para el stack base.
+
+```bash
+# 1. Configurar el receptor real de alertas en observability/alertmanager.yml
+#    (reemplazar las URLs placeholder http://127.0.0.1:9999/... por Slack, Discord bridge, PagerDuty o ntfy).
+#    Para no subir URLs secretas a Git, mantén un override local o marca skip-worktree en producción:
+#    git update-index --skip-worktree observability/alertmanager.yml
+
+# 2. Validar sintaxis de Alertmanager y reiniciar/levantar el perfil observability
+docker compose -f docker-compose.yml -f docker-compose.observability.yml --profile observability up -d --wait
+docker compose -f docker-compose.yml -f docker-compose.observability.yml --profile observability restart alertmanager
+
+# 3. Verificar que los 6 targets de Prometheus estén UP (compatible con Python 3.8+)
+curl -fsS http://127.0.0.1:9090/api/v1/targets | python3 -c '
+import json, sys
+for t in json.load(sys.stdin)["data"]["activeTargets"]:
+    job = t["labels"]["job"]
+    health = t["health"]
+    err = t.get("lastError", "")
+    print(f"{job:18s} -> {health:5s} {err}")
+'
+
+# 4. Consultar reglas cargadas y alertas activas en Alertmanager
+curl -fsS http://127.0.0.1:9093/api/v2/status | python3 -m json.tool | head -n 30
+```
+
+---
+
+### RB-10: Rotación de Credenciales PostgreSQL (`zitadel` y `zitadel_exporter`)
+
+> [!IMPORTANT]
+> Cuando el rol runtime `ZITADEL_DB_USER` (`zitadel`) **ya existe** en PostgreSQL, ZITADEL `start-from-init` omite crearlo y **no actualiza su contraseña automáticamente**. Por eso toda rotación de `ZITADEL_DB_PASSWORD` debe sincronizarse explícitamente en PostgreSQL antes de recrear `zitadel-api`.
+
+#### A. Rotar contraseña del rol de monitoreo (`POSTGRES_EXPORTER_USER` = `zitadel_exporter`)
+
+```bash
+NEW_EXPORTER_PASS="$(openssl rand -base64 36 | tr -dc 'A-Za-z0-9' | head -c 32)"
+sed -i "s/^POSTGRES_EXPORTER_PASSWORD=.*/POSTGRES_EXPORTER_PASSWORD=${NEW_EXPORTER_PASS}/" .env
+sudo ./scripts/setup-db-exporter-role.sh
+docker compose -f docker-compose.yml -f docker-compose.observability.yml --profile observability restart postgres-exporter
+```
+
+#### B. Rotar contraseña del rol runtime de ZITADEL (`ZITADEL_DB_USER` = `zitadel`)
+
+```bash
+NEW_ZITADEL_PASS="$(openssl rand -base64 36 | tr -dc 'A-Za-z0-9' | head -c 32)"
+sed -i "s/^ZITADEL_DB_PASSWORD=.*/ZITADEL_DB_PASSWORD=${NEW_ZITADEL_PASS}/" .env
+
+# Sincronizar el rol existente en PostgreSQL sin imprimir la contraseña
+(
+  set -euo pipefail
+  source scripts/_common.sh
+  dc exec -T \
+    -e RT_USER="${ZITADEL_DB_USER}" \
+    -e RT_PASS="${ZITADEL_DB_PASSWORD}" \
+    postgres psql -q -U "${POSTGRES_ADMIN_USER}" -d "${POSTGRES_DB}" -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
+\getenv rt_user RT_USER
+\getenv rt_pass RT_PASS
+SELECT set_config('ewapp.rt_user', :'rt_user', false);
+SELECT set_config('ewapp.rt_pass', :'rt_pass', false);
+DO $$
+BEGIN
+  EXECUTE format('ALTER ROLE %I WITH LOGIN PASSWORD %L',
+    current_setting('ewapp.rt_user'),
+    current_setting('ewapp.rt_pass'));
+END
+$$;
+SQL
+  echo "OK: contraseña del rol '${ZITADEL_DB_USER}' sincronizada"
+)
+
+# Recrear zitadel-api para tomar la nueva clave y validar
+docker compose up -d --force-recreate --wait zitadel-api
+./scripts/smoke-test.sh
+```
+
+---
+
+### RB-11: Operación Detrás de Host Nginx Local o Proxy TLS Externo
+
+El stack soporta dos topologías de terminación TLS sin modificar `traefik/dynamic.yml`:
+
+| Escenario | Variables en `.env` | Dónde Aplicar `nginx/auth.ewapp.com.ar.conf.example` |
+| :--- | :--- | :--- |
+| **Host Nginx en la misma VM** | `PROXY_HTTP_BIND_IP=127.0.0.1`, `PROXY_HTTP_PUBLISHED_PORT=8080` (o `8090`), `TRAEFIK_TRUSTED_IPS=127.0.0.1/32,172.16.0.0/12` | En `/etc/nginx/sites-available/auth.ewapp.com.ar.conf` de la misma VM. |
+| **Reverse Proxy / LB TLS en otro host o contenedor** | `PROXY_HTTP_BIND_IP=<IP_PRIVADA_O_LOOPBACK>`, `PROXY_HTTP_PUBLISHED_PORT=8090` (según puerto publicado), `TRAEFIK_TRUSTED_IPS=127.0.0.1/32,172.16.0.0/12,<CIDR_PROXY_TLS>` | En el host/gateway Nginx externo apuntando el `upstream` al IP:puerto publicado de esta VM. |
+
+**Checklist obligatorio en el Proxy TLS (local o externo):**
+1. Terminación TLS 1.2/1.3 + `Strict-Transport-Security` (`preload`) + envío de `Host`, `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto https`, `X-Forwarded-Host`, `X-Forwarded-Port 443`.
+2. Bloqueo explícito de `^~ /debug/` con `return 403;` (verificado por `./scripts/smoke-test.sh --external-only`).
+3. Zonas de rate limit separadas: `ewapp_auth_token` (`120r/m`, `burst=60`) en `= /oauth/v2/token` y `ewapp_auth_sensitive` (`20r/m`, `burst=20`) en sesiones (`v2/sessions` / `SessionService`).
+4. Deduplicación de headers con `proxy_hide_header` para evitar respuestas duplicadas entre Traefik y Nginx.
+
+```bash
+# Verificar cabeceras públicas (sin duplicados) y bloqueo /debug/metrics desde el exterior
+curl -sSI https://auth.ewapp.com.ar/ui/v2/login/healthy
+./scripts/smoke-test.sh --external-only
 ```
