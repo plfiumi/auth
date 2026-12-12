@@ -29,6 +29,9 @@ if [[ ! "${TAG}" =~ ^[A-Za-z0-9._-]+$ ]]; then
   die "Invalid --tag '${TAG}'. Allowed characters: letters, numbers, '.', '_', '-'."
 fi
 
+validate_pg_identifier "${POSTGRES_DB}" "POSTGRES_DB"
+validate_pg_identifier "${POSTGRES_ADMIN_USER}" "POSTGRES_ADMIN_USER"
+
 require_docker_access
 acquire_lock
 rotate_ops_logs
@@ -58,7 +61,7 @@ wait_for_service_healthy postgres 60 || die "Postgres is not healthy; cannot tak
 
 log "INFO" "Starting ZITADEL PostgreSQL backup (tag=${TAG}, version=${ZITADEL_VERSION}, encryption=${ENCRYPTION_MODE})..."
 umask 077
-dc exec -T postgres pg_dump -U "${POSTGRES_ADMIN_USER}" -d "${POSTGRES_DB}" -F c > "${TMP_DUMP}"
+dc exec -T postgres pg_dump -U "${POSTGRES_ADMIN_USER}" -d "${POSTGRES_DB}" --lock-wait-timeout=30000 -F c > "${TMP_DUMP}"
 
 if [[ ! -s "${TMP_DUMP}" ]]; then
   die "Backup file is empty: ${TMP_DUMP}"

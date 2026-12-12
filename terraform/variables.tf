@@ -34,6 +34,42 @@ variable "project_name" {
   default     = "eWapp Platform"
 }
 
+variable "has_project_check" {
+  description = "Require users/organizations to hold a grant on the project before authenticating (AUD-009)."
+  type        = bool
+  default     = true
+}
+
+variable "project_role_check" {
+  description = "Require users to hold at least one role on the project before authenticating (AUD-009)."
+  type        = bool
+  default     = true
+}
+
+variable "allow_self_registration" {
+  description = "Allow public self-registration in the primary organization."
+  type        = bool
+  default     = false
+}
+
+variable "force_mfa" {
+  description = "Require MFA for all users (including federated IdP users)."
+  type        = bool
+  default     = false
+}
+
+variable "force_mfa_local_only" {
+  description = "Require MFA for all local password-based logins while allowing IdP-enforced MFA for federated users."
+  type        = bool
+  default     = true
+}
+
+variable "default_redirect_uri" {
+  description = "Fallback redirect URI when login starts without explicit application context."
+  type        = string
+  default     = "https://app.ewapp.com.ar/"
+}
+
 variable "web_app_name" {
   description = "OIDC application display name."
   type        = string
@@ -48,4 +84,13 @@ variable "oidc_redirect_uris" {
 variable "oidc_post_logout_redirect_uris" {
   description = "Allowed OIDC post-logout redirect URLs."
   type        = list(string)
+}
+
+variable "licensed_orgs" {
+  description = "Map of third-party / B2B customer organizations granted licensed access to the primary project."
+  type = map(object({
+    name      = string
+    role_keys = list(string)
+  }))
+  default = {}
 }

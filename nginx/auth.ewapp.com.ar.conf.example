@@ -7,7 +7,13 @@
 #   sudo nginx -t && sudo systemctl reload nginx
 
 # Rate limiting zones (place in http{} context; safe in sites-available when included inside http{})
+# Optional: exempt trusted internal eWapp BFF/backend egress IPs from token rate limits:
+#   geo $ewapp_token_limit_key {
+#       default $binary_remote_addr;
+#       10.20.0.0/16 "";  # Trusted internal eWapp backend subnet
+#   }
 limit_req_zone $binary_remote_addr zone=ewapp_auth_general:10m rate=30r/s;
+limit_req_zone $binary_remote_addr zone=ewapp_auth_token:10m rate=120r/m;
 limit_req_zone $binary_remote_addr zone=ewapp_auth_sensitive:10m rate=20r/m;
 limit_req_status 429;
 
@@ -50,11 +56,18 @@ server {
     ssl_session_cache shared:EWAPP_SSL:10m;
     ssl_session_tickets off;
 
-    # Security headers (TLS-level HSTS belongs at the TLS terminator)
+    # Deduplicate upstream Traefik headers so public responses emit each security header once (AUD-010)
+    proxy_hide_header X-Content-Type-Options;
+    proxy_hide_header X-Frame-Options;
+    proxy_hide_header Referrer-Policy;
+    proxy_hide_header Permissions-Policy;
+
+    # Security headers (canonical edge set; TLS-level HSTS belongs at the TLS terminator)
     add_header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload" always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-Frame-Options "SAMEORIGIN" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
 
     # Sizing for OIDC/SAML tokens, large headers, and avatar uploads
     client_max_body_size 10m;
@@ -82,8 +95,14 @@ server {
         return 403;
     }
 
-    # Stricter brute-force / credential-stuffing rate limit on token & session endpoints
-    location ~ ^/(oauth/v2/token|zitadel\.session\.v2\.SessionService/|v2/sessions) {
+    # Token endpoint: higher quota for multi-project BFF/M2M & corporate NAT clients (AUD-008)
+    location = /oauth/v2/token {
+        limit_req zone=ewapp_auth_token burst=60 nodelay;
+        proxy_pass http://ewapp_zitadel_traefik;
+    }
+
+    # Stricter brute-force / credential-stuffing rate limit on interactive session endpoints
+    location ~ ^/(zitadel\.session\.v2\.SessionService/|v2/sessions) {
         limit_req zone=ewapp_auth_sensitive burst=20 nodelay;
         proxy_pass http://ewapp_zitadel_traefik;
     }

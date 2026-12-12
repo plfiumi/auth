@@ -1,6 +1,15 @@
 # ZITADEL Configuration as Code (Terraform)
 
-Manage eWapp's ZITADEL organization, password/lockout policies, projects, roles, and OIDC applications declaratively so staging and production stay consistent.
+Manage eWapp's ZITADEL organization, login/MFA/password/lockout policies, projects (with strict grant/role enforcement), roles, OIDC applications, and multi-tenant **Project Grants** for licensed third-party/B2B organizations declaratively so staging and production stay consistent.
+
+## Managed Resources
+
+- `zitadel_org.ewapp`: Primary eWapp Core organization.
+- `zitadel_login_policy.ewapp`: Enables Passkeys/WebAuthn (`PASSWORDLESS_TYPE_ALLOWED`), TOTP/U2F second factors, `force_mfa_local_only = true`, domain discovery, and anti-enumeration (`ignore_unknown_usernames = true`).
+- `zitadel_password_complexity_policy.ewapp` & `zitadel_lockout_policy.ewapp`: Min 12 chars (4 classes) and 5-attempt lockout.
+- `zitadel_project.ewapp`: Enforces `has_project_check = true` and `project_role_check = true` by default so unlicensed users cannot authenticate.
+- `zitadel_project_role` (`admin`, `user`) & `zitadel_application_oidc.web`: Production PKCE OIDC app (`dev_mode = false`, JWT role assertions).
+- `zitadel_org.licensed` & `zitadel_project_grant.licensed`: Declarative multi-tenant licensing for B2B customers / third-party organizations via `var.licensed_orgs`.
 
 ## Prerequisites
 
@@ -13,10 +22,12 @@ Manage eWapp's ZITADEL organization, password/lockout policies, projects, roles,
 ```bash
 cd terraform
 cp terraform.tfvars.example terraform.tfvars
-# Edit terraform.tfvars with your domain, key path, and callback URIs
+# Edit terraform.tfvars with your domain, key path, callback URIs, and licensed_orgs
 terraform init
+terraform fmt -check -recursive
+terraform validate
 terraform plan
 terraform apply
 ```
 
-> **Note:** `terraform.tfvars`, `*.tfstate*`, and `.terraform/` are gitignored. For multi-operator teams, configure a remote encrypted backend (e.g. S3/GCS) in `versions.tf`.
+> **Note:** `terraform.tfvars`, `*.tfstate*`, and `.terraform/` are gitignored. For multi-operator production teams, uncomment and configure the encrypted remote `s3` backend block in `versions.tf`.

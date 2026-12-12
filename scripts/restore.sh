@@ -55,6 +55,9 @@ done
 [[ -f "${BACKUP_FILE}" ]] || die "Backup file not found: ${BACKUP_FILE}"
 [[ -s "${BACKUP_FILE}" ]] || die "Backup file is empty: ${BACKUP_FILE}"
 
+validate_pg_identifier "${POSTGRES_DB}" "POSTGRES_DB"
+validate_pg_identifier "${POSTGRES_ADMIN_USER}" "POSTGRES_ADMIN_USER"
+
 require_docker_access
 acquire_lock
 
@@ -135,14 +138,14 @@ log "INFO" "Stopping zitadel-login and zitadel-api..."
 dc stop zitadel-login zitadel-api
 
 log "INFO" "Terminating active connections and recreating database '${POSTGRES_DB}'..."
-dc exec -T postgres psql -U "${POSTGRES_ADMIN_USER}" -d postgres -v ON_ERROR_STOP=1 -c \
-  "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${POSTGRES_DB}' AND pid <> pg_backend_pid();" >/dev/null
+dc exec -T postgres psql -U "${POSTGRES_ADMIN_USER}" -d postgres -v ON_ERROR_STOP=1 -v dbname="${POSTGRES_DB}" -c \
+  "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :'dbname' AND pid <> pg_backend_pid();" >/dev/null
 
 dc exec -T postgres dropdb --if-exists -U "${POSTGRES_ADMIN_USER}" "${POSTGRES_DB}"
 dc exec -T postgres createdb -U "${POSTGRES_ADMIN_USER}" "${POSTGRES_DB}"
 
 log "INFO" "Restoring data from ${BACKUP_FILE}..."
-dc exec -T postgres pg_restore -U "${POSTGRES_ADMIN_USER}" -d "${POSTGRES_DB}" --no-owner --no-privileges < "${RESTORE_SOURCE}"
+dc exec -T postgres pg_restore -U "${POSTGRES_ADMIN_USER}" -d "${POSTGRES_DB}" --no-owner --no-privileges --exit-on-error < "${RESTORE_SOURCE}"
 
 log "INFO" "Starting stack..."
 dc up -d --wait
@@ -153,7 +156,7 @@ wait_for_service_healthy proxy 60
 dc ps --format "table {{.Service}}\t{{.Status}}"
 
 if [[ -x "${SCRIPT_DIR}/smoke-test.sh" ]]; then
-  "${SCRIPT_DIR}/smoke-test.sh" --internal-only || log "WARN" "Post-restore smoke test reported issues."
+  "${SCRIPT_DIR}/smoke-test.sh" --internal-only || die "Post-restore internal smoke test failed!"
 fi
 
 log "INFO" "Restore complete!"

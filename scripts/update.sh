@@ -152,6 +152,7 @@ fi
 
 if [[ "${CHECK_ONLY}" == "true" ]]; then
   log "INFO" "Update available: ${CURRENT_VERSION} -> ${TARGET_VERSION}"
+  send_alert "INFO" "ZITADEL update available: ${CURRENT_VERSION} -> ${TARGET_VERSION}. Validate in staging and run 'sudo ./scripts/update.sh --version ${TARGET_VERSION}'."
   exit 0
 fi
 
@@ -224,7 +225,8 @@ dc stop zitadel-login zitadel-api
 
 log "INFO" "Running ZITADEL setup migrations for ${TARGET_VERSION}..."
 SETUP_ARGS=(setup --masterkeyFromEnv)
-if [[ -n "${ZITADEL_MASTERKEY_HOST_FILE:-}" && -f "${ZITADEL_MASTERKEY_HOST_FILE}" ]]; then
+MASTERKEY_RESOLVED_FILE="$(resolve_project_path "${ZITADEL_MASTERKEY_HOST_FILE:-}")"
+if [[ -n "${MASTERKEY_RESOLVED_FILE}" && -f "${MASTERKEY_RESOLVED_FILE}" ]]; then
   SETUP_ARGS=(setup --masterkeyFile /run/secrets/zitadel_masterkey)
 fi
 if ! dc run --rm zitadel-api "${SETUP_ARGS[@]}"; then

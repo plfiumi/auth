@@ -7,6 +7,17 @@ terraform {
       version = "~> 2.0"
     }
   }
+
+  # Production multi-operator recommendation (AUD-009):
+  # Uncomment and configure an encrypted remote backend with state locking (S3/R2/GCS).
+  #
+  # backend "s3" {
+  #   bucket       = "ewapp-terraform-state"
+  #   key          = "identity/prod/terraform.tfstate"
+  #   region       = "us-east-1"
+  #   encrypt      = true
+  #   use_lockfile = true
+  # }
 }
 
 provider "zitadel" {

@@ -1,0 +1,39 @@
+# Alertmanager configuration for eWapp Identity Platform (AUD-005).
+# Replace the receiver webhook URLs with your production alerting destination
+# (Slack incoming webhook, PagerDuty, Opsgenie, ntfy, or alertmanager-discord bridge).
+# Keep real webhook secrets out of git (use an override or secret file in production).
+
+global:
+  resolve_timeout: 5m
+
+route:
+  group_by: ["alertname", "severity"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  receiver: default-webhook
+  routes:
+    - matchers:
+        - severity="critical"
+      group_wait: 10s
+      group_interval: 2m
+      repeat_interval: 1h
+      receiver: critical-webhook
+
+receivers:
+  - name: default-webhook
+    webhook_configs:
+      - url: "http://127.0.0.1:9999/ewapp-alerts-warning"
+        send_resolved: true
+
+  - name: critical-webhook
+    webhook_configs:
+      - url: "http://127.0.0.1:9999/ewapp-alerts-critical"
+        send_resolved: true
+
+inhibit_rules:
+  - source_matchers:
+      - severity="critical"
+    target_matchers:
+      - severity="warning"
+    equal: ["alertname"]

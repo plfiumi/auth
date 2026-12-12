@@ -12,6 +12,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=_common.sh
 source "${SCRIPT_DIR}/_common.sh"
 
+validate_pg_identifier "${POSTGRES_DB}" "POSTGRES_DB"
+validate_pg_identifier "${POSTGRES_ADMIN_USER}" "POSTGRES_ADMIN_USER"
+
 require_docker_access
 acquire_lock
 rotate_ops_logs
@@ -32,7 +35,7 @@ fi
 log "INFO" "Running PostgreSQL VACUUM (ANALYZE) on '${POSTGRES_DB}'..."
 dc exec -T postgres psql -U "${POSTGRES_ADMIN_USER}" -d "${POSTGRES_DB}" -v ON_ERROR_STOP=1 -c "VACUUM (ANALYZE);" >/dev/null
 
-db_size="$(dc exec -T postgres psql -U "${POSTGRES_ADMIN_USER}" -d "${POSTGRES_DB}" -tAc "SELECT pg_size_pretty(pg_database_size('${POSTGRES_DB}'));" | tr -d '[:space:]')"
+db_size="$(dc exec -T postgres psql -U "${POSTGRES_ADMIN_USER}" -d "${POSTGRES_DB}" -v dbname="${POSTGRES_DB}" -tAc "SELECT pg_size_pretty(pg_database_size(:'dbname'));" | tr -d '[:space:]')"
 log "INFO" "PostgreSQL maintenance complete (database size: ${db_size})."
 
 # 4. Scoped Docker image cleanup (never prune volumes!)

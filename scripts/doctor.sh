@@ -58,13 +58,14 @@ else
   pass "Domain configuration consistent (${ZITADEL_BASE_URL})"
 fi
 
-# 3. Masterkey validation (either env var or secret file)
+# 3. Masterkey validation (either env var or secret file, resolving relative paths against PROJECT_DIR)
 MASTERKEY_VALUE=""
-if [[ -n "${ZITADEL_MASTERKEY_HOST_FILE:-}" && -f "${ZITADEL_MASTERKEY_HOST_FILE}" ]]; then
-  MASTERKEY_VALUE="$(tr -d '\r\n' < "${ZITADEL_MASTERKEY_HOST_FILE}")"
-  mk_perm="$(stat -c '%a' "${ZITADEL_MASTERKEY_HOST_FILE}" 2>/dev/null || echo "")"
+MASTERKEY_RESOLVED_FILE="$(resolve_project_path "${ZITADEL_MASTERKEY_HOST_FILE:-}")"
+if [[ -n "${MASTERKEY_RESOLVED_FILE}" && -f "${MASTERKEY_RESOLVED_FILE}" ]]; then
+  MASTERKEY_VALUE="$(tr -d '\r\n' < "${MASTERKEY_RESOLVED_FILE}")"
+  mk_perm="$(stat -c '%a' "${MASTERKEY_RESOLVED_FILE}" 2>/dev/null || echo "")"
   if [[ "${mk_perm}" != "400" && "${mk_perm}" != "600" ]]; then
-    warn "Masterkey file ${ZITADEL_MASTERKEY_HOST_FILE} permissions are ${mk_perm}; recommended: chmod 400"
+    warn "Masterkey file ${MASTERKEY_RESOLVED_FILE} permissions are ${mk_perm}; recommended: chmod 400"
   fi
 else
   MASTERKEY_VALUE="${ZITADEL_MASTERKEY:-}"
@@ -76,6 +77,33 @@ elif [[ "${#MASTERKEY_VALUE}" -ne 32 ]]; then
   fail "ZITADEL_MASTERKEY length is ${#MASTERKEY_VALUE} (must be EXACTLY 32 characters)"
 else
   pass "ZITADEL_MASTERKEY is set with exact length 32"
+fi
+
+# 3b. First-instance bootstrap admin password change policy & PAT expiration hygiene (AUD-001 / AUD-003)
+if [[ "${ZITADEL_FIRSTINSTANCE_PASSWORD_CHANGE_REQUIRED:-true}" != "true" ]]; then
+  warn "ZITADEL_FIRSTINSTANCE_PASSWORD_CHANGE_REQUIRED is disabled; set true to enforce password rotation on fresh boot"
+else
+  pass "First-instance bootstrap admin password rotation enforced"
+fi
+
+if [[ -n "${LOGIN_CLIENT_PAT_EXPIRATION:-}" ]]; then
+  pat_year="${LOGIN_CLIENT_PAT_EXPIRATION%%-*}"
+  if [[ "${pat_year}" =~ ^[0-9]{4}$ ]] && (( pat_year >= 2040 )); then
+    warn "LOGIN_CLIENT_PAT_EXPIRATION (${LOGIN_CLIENT_PAT_EXPIRATION}) exceeds recommended annual rotation horizon"
+  else
+    pat_epoch="$(date -u -d "${LOGIN_CLIENT_PAT_EXPIRATION}" +%s 2>/dev/null || echo 0)"
+    now_epoch="$(date -u +%s)"
+    if (( pat_epoch > 0 )); then
+      pat_days=$(( (pat_epoch - now_epoch) / 86400 ))
+      if (( pat_days < 0 )); then
+        fail "LOGIN_CLIENT_PAT_EXPIRATION (${LOGIN_CLIENT_PAT_EXPIRATION}) is already expired!"
+      elif (( pat_days < 30 )); then
+        warn "LOGIN_CLIENT_PAT_EXPIRATION expires in ${pat_days} days (${LOGIN_CLIENT_PAT_EXPIRATION})"
+      else
+        pass "LOGIN_CLIENT_PAT_EXPIRATION valid (${pat_days} days remaining)"
+      fi
+    fi
+  fi
 fi
 
 # 4. Database credentials
@@ -91,6 +119,14 @@ elif [[ "${ZITADEL_DB_PASSWORD}" == REPLACE_WITH_* ]]; then
   fail "ZITADEL_DB_PASSWORD still uses the example placeholder"
 else
   pass "Dedicated PostgreSQL runtime user configured (${ZITADEL_DB_USER})"
+fi
+
+if [[ -z "${POSTGRES_EXPORTER_USER:-}" || -z "${POSTGRES_EXPORTER_PASSWORD:-}" ]]; then
+  warn "POSTGRES_EXPORTER_USER/PASSWORD not set; observability overlay will fall back to admin user (run setup-db-exporter-role.sh)"
+elif [[ "${POSTGRES_EXPORTER_PASSWORD}" == REPLACE_WITH_* ]]; then
+  warn "POSTGRES_EXPORTER_PASSWORD still uses the example placeholder (update before enabling observability overlay)"
+else
+  pass "Dedicated PostgreSQL exporter user configured (${POSTGRES_EXPORTER_USER})"
 fi
 
 # 5. SMTP configuration & optional TCP probe
@@ -118,15 +154,18 @@ else
   fail "Missing ${PROJECT_DIR}/traefik/dynamic.yml"
 fi
 
-# 7. Backup & encryption hygiene
+# 7. Backup & encryption hygiene (AUD-004)
 if [[ -n "${BACKUP_AGE_RECIPIENT}" ]]; then
   if command -v age >/dev/null 2>&1; then
     pass "Backup encryption enabled via age (${BACKUP_AGE_RECIPIENT:0:12}...)"
   else
     fail "BACKUP_AGE_RECIPIENT is set, but 'age' binary is not installed"
   fi
+  if [[ "${BACKUP_ENCRYPTION_REQUIRED}" != "true" ]]; then
+    warn "BACKUP_ENCRYPTION_REQUIRED is false; set true in production to fail closed if encryption key is cleared"
+  fi
 elif [[ -n "${BACKUP_RCLONE_REMOTE}" ]]; then
-  warn "BACKUP_RCLONE_REMOTE is set without BACKUP_AGE_RECIPIENT (offsite backups will be unencrypted)"
+  fail "BACKUP_RCLONE_REMOTE is set without BACKUP_AGE_RECIPIENT (offsite backups must be encrypted)"
 else
   warn "Backup encryption (BACKUP_AGE_RECIPIENT) is not configured"
 fi

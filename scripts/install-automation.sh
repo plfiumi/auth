@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs automated scheduling (systemd timers by default, or legacy cron)
 # and logrotate configuration on Ubuntu/Debian.
-# Usage: sudo ./scripts/install-automation.sh [--mode systemd|cron] [--with-dr-drill] [--dry-run]
+# Usage: sudo ./scripts/install-automation.sh [--mode systemd|cron] [--with-dr-drill] [--auto-update] [--dry-run]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -11,6 +11,7 @@ source "${SCRIPT_DIR}/_common.sh"
 DRY_RUN=false
 MODE="systemd"
 WITH_DR_DRILL=false
+AUTO_UPDATE=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -26,12 +27,18 @@ while [[ $# -gt 0 ]]; do
       WITH_DR_DRILL=true
       shift
       ;;
+    --auto-update)
+      AUTO_UPDATE=true
+      shift
+      ;;
     -h|--help)
       cat <<EOF
 Usage: $0 [OPTIONS]
   --mode systemd|cron   Scheduling backend (default: systemd; captures output in journald
                         and sends OnFailure webhook alerts).
   --with-dr-drill       Also schedule a monthly restore drill (test-restore.sh).
+  --auto-update         Run unattended 'update.sh --auto' weekly instead of safe
+                        advisory-only 'update.sh --check' (AUD-011).
   --dry-run             Preview generated configuration files without writing them.
 EOF
       exit 0
@@ -41,6 +48,13 @@ EOF
       ;;
   esac
 done
+
+UPDATE_FLAG="--check"
+UPDATE_DESC="eWapp Identity weekly ZITADEL/Traefik update advisory check"
+if [[ "${AUTO_UPDATE}" == "true" ]]; then
+  UPDATE_FLAG="--auto"
+  UPDATE_DESC="eWapp Identity weekly unattended ZITADEL minor/patch upgrade"
+fi
 
 [[ "${MODE}" == "systemd" || "${MODE}" == "cron" ]] || die "Invalid --mode '${MODE}'. Expected 'systemd' or 'cron'."
 
@@ -106,7 +120,7 @@ EOF
   local update_service
   update_service=$(cat <<EOF
 [Unit]
-Description=eWapp Identity weekly ZITADEL minor/patch upgrade
+Description=${UPDATE_DESC}
 OnFailure=ewapp-identity-notify-failure@%n.service
 After=docker.service network-online.target
 Wants=network-online.target
@@ -115,7 +129,7 @@ Requires=docker.service
 [Service]
 Type=oneshot
 WorkingDirectory=${PROJECT_DIR}
-ExecStart=${PROJECT_DIR}/scripts/update.sh --auto
+ExecStart=${PROJECT_DIR}/scripts/update.sh ${UPDATE_FLAG}
 EOF
 )
 
@@ -273,8 +287,8 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # Daily verified PostgreSQL backup at 02:30 UTC
 30 2 * * * root "${PROJECT_DIR}/scripts/backup.sh" --tag daily >/dev/null 2>>"${cron_err}"
 
-# Weekly ZITADEL update check & minor/patch upgrade on Sunday at 03:30 UTC
-30 3 * * 0 root "${PROJECT_DIR}/scripts/update.sh" --auto >/dev/null 2>>"${cron_err}"
+# Weekly ZITADEL update (${UPDATE_FLAG}) on Sunday at 03:30 UTC
+30 3 * * 0 root "${PROJECT_DIR}/scripts/update.sh" ${UPDATE_FLAG} >/dev/null 2>>"${cron_err}"
 
 # Weekly maintenance (VACUUM ANALYZE, scoped image prune, log rotation, disk check) on Sunday at 04:30 UTC
 30 4 * * 0 root "${PROJECT_DIR}/scripts/maintain.sh" >/dev/null 2>>"${cron_err}"${drill_line}

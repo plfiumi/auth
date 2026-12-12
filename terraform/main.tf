@@ -1,8 +1,32 @@
-# Starter Infrastructure-as-Code for eWapp Identity Platform (ZITADEL).
-# Manages Organization, security policies, Project, Roles, and an OIDC PKCE Web App.
+# Infrastructure-as-Code for eWapp Identity Platform (ZITADEL).
+# Manages Organization, login/MFA/password/lockout policies, Project with strict grant/role checks,
+# Roles, an OIDC PKCE Web App, and declarative multi-tenant Project Grants for licensed third-parties.
 
 resource "zitadel_org" "ewapp" {
   name = var.org_name
+}
+
+resource "zitadel_login_policy" "ewapp" {
+  org_id                        = zitadel_org.ewapp.id
+  user_login                    = true
+  allow_register                = var.allow_self_registration
+  allow_external_idp            = true
+  force_mfa                     = var.force_mfa
+  force_mfa_local_only          = var.force_mfa_local_only
+  passwordless_type             = "PASSWORDLESS_TYPE_ALLOWED"
+  hide_password_reset           = false
+  ignore_unknown_usernames      = true
+  allow_domain_discovery        = true
+  disable_login_with_email      = false
+  disable_login_with_phone      = true
+  default_redirect_uri          = var.default_redirect_uri
+  password_check_lifetime       = "240h0m0s"
+  external_login_check_lifetime = "240h0m0s"
+  mfa_init_skip_lifetime        = "168h0m0s"
+  second_factor_check_lifetime  = "24h0m0s"
+  multi_factor_check_lifetime   = "24h0m0s"
+  second_factors                = ["SECOND_FACTOR_TYPE_OTP", "SECOND_FACTOR_TYPE_U2F"]
+  multi_factors                 = ["MULTI_FACTOR_TYPE_U2F_WITH_VERIFICATION"]
 }
 
 resource "zitadel_password_complexity_policy" "ewapp" {
@@ -15,17 +39,17 @@ resource "zitadel_password_complexity_policy" "ewapp" {
 }
 
 resource "zitadel_lockout_policy" "ewapp" {
-  org_id                  = zitadel_org.ewapp.id
-  max_password_attempts   = 5
-  max_otp_attempts        = 5
+  org_id                = zitadel_org.ewapp.id
+  max_password_attempts = 5
+  max_otp_attempts      = 5
 }
 
 resource "zitadel_project" "ewapp" {
-  name                     = var.project_name
-  org_id                   = zitadel_org.ewapp.id
-  project_role_assertion   = true
-  project_role_check       = false
-  has_project_check        = false
+  name                   = var.project_name
+  org_id                 = zitadel_org.ewapp.id
+  project_role_assertion = true
+  project_role_check     = var.project_role_check
+  has_project_check      = var.has_project_check
 }
 
 resource "zitadel_project_role" "admin" {
@@ -60,4 +84,23 @@ resource "zitadel_application_oidc" "web" {
   id_token_role_assertion     = true
   id_token_userinfo_assertion = true
   dev_mode                    = false
+}
+
+# Multi-tenant licensing: customer / third-party organizations granted access to eWapp projects
+resource "zitadel_org" "licensed" {
+  for_each = var.licensed_orgs
+  name     = each.value.name
+}
+
+resource "zitadel_project_grant" "licensed" {
+  for_each       = var.licensed_orgs
+  org_id         = zitadel_org.ewapp.id
+  project_id     = zitadel_project.ewapp.id
+  granted_org_id = zitadel_org.licensed[each.key].id
+  role_keys      = each.value.role_keys
+
+  depends_on = [
+    zitadel_project_role.admin,
+    zitadel_project_role.user,
+  ]
 }

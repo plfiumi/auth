@@ -1,6 +1,7 @@
 # Optional observability overlay for eWapp Identity Platform.
-# Exposes Prometheus locally on 127.0.0.1:9090 (never public) and scrapes internal
-# metrics from zitadel-api (/debug/metrics), Traefik (:8082/metrics), and PostgreSQL.
+# Exposes Prometheus (127.0.0.1:9090) and Alertmanager (127.0.0.1:9093) locally only,
+# and scrapes internal metrics from zitadel-api (/debug/metrics), Traefik (:8082/metrics),
+# PostgreSQL (least-privilege pg_monitor role), and zitadel-login via blackbox-exporter.
 #
 # Usage:
 #   docker compose -f docker-compose.yml -f docker-compose.observability.yml --profile observability up -d
@@ -26,13 +27,56 @@ services:
     pids_limit: 64
     environment:
       DATA_SOURCE_URI: "${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/${POSTGRES_DB}?sslmode=${POSTGRES_SSL_MODE:-disable}"
-      DATA_SOURCE_USER: "${POSTGRES_ADMIN_USER}"
-      DATA_SOURCE_PASS: "${POSTGRES_ADMIN_PASSWORD}"
+      # Uses dedicated least-privilege pg_monitor role when configured; falls back to admin for legacy .env (AUD-002)
+      DATA_SOURCE_USER: "${POSTGRES_EXPORTER_USER:-${POSTGRES_ADMIN_USER}}"
+      DATA_SOURCE_PASS: "${POSTGRES_EXPORTER_PASSWORD:-${POSTGRES_ADMIN_PASSWORD}}"
     networks:
       - zitadel
     depends_on:
       postgres:
         condition: service_healthy
+
+  blackbox-exporter:
+    image: ${BLACKBOX_EXPORTER_IMAGE:-prom/blackbox-exporter:v0.25.0}
+    profiles: ["observability"]
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 64m
+    cpus: 0.25
+    pids_limit: 64
+    command:
+      - --config.file=/etc/blackbox_exporter/config.yml
+    volumes:
+      - ./observability/blackbox.yml:/etc/blackbox_exporter/config.yml:ro
+    networks:
+      - zitadel
+
+  alertmanager:
+    image: ${ALERTMANAGER_IMAGE:-prom/alertmanager:v0.28.1}
+    profiles: ["observability"]
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 64
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    ports:
+      - "${ALERTMANAGER_BIND_IP:-127.0.0.1}:${ALERTMANAGER_PUBLISHED_PORT:-9093}:9093"
+    volumes:
+      - ./observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager:rw
+    networks:
+      - zitadel
 
   prometheus:
     image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.2.1}
@@ -62,7 +106,10 @@ services:
     depends_on:
       - proxy
       - zitadel-api
+      - zitadel-login
       - postgres-exporter
+      - blackbox-exporter
+      - alertmanager
 
   otel-collector:
     image: ${OTEL_COLLECTOR_IMAGE:-otel/opentelemetry-collector-contrib:0.120.0}
@@ -85,3 +132,4 @@ services:
 
 volumes:
   prometheus-data:
+  alertmanager-data:

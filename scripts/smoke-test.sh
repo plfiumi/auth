@@ -71,6 +71,84 @@ check_http_internal() {
   fi
 }
 
+validate_oidc_discovery_json() {
+  local body="$1"
+  local expected_issuer="$2"
+  local scope_label="$3"
+  if [[ -z "${body}" ]]; then
+    fail "${scope_label} OIDC discovery (/.well-known/openid-configuration) returned empty response"
+    return
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    local result
+    result="$(python3 -c '
+import json, sys
+expected = sys.argv[1]
+try:
+    d = json.load(sys.stdin)
+except Exception as exc:
+    print(f"INVALID_JSON:{exc}")
+    sys.exit(0)
+missing = [k for k in ("issuer", "jwks_uri", "authorization_endpoint", "token_endpoint") if not d.get(k)]
+if missing:
+    print("MISSING:" + ",".join(missing))
+elif d.get("issuer") != expected:
+    print("MISMATCH:" + str(d.get("issuer")))
+else:
+    print("OK")
+' "${expected_issuer}" <<< "${body}" 2>/dev/null || echo "PARSE_ERROR")"
+    case "${result}" in
+      OK)
+        pass "${scope_label} OIDC discovery JSON valid (issuer=${expected_issuer})"
+        ;;
+      MISMATCH:*)
+        warn "${scope_label} OIDC discovery responded, but issuer '${result#MISMATCH:}' != '${expected_issuer}'"
+        ;;
+      *)
+        fail "${scope_label} OIDC discovery validation failed (${result})"
+        ;;
+    esac
+  else
+    if [[ "${body}" == *"\"issuer\":\"${expected_issuer}\""* ]]; then
+      pass "${scope_label} OIDC discovery issuer matches ${expected_issuer}"
+    elif [[ "${body}" == *"\"issuer\""* ]]; then
+      warn "${scope_label} OIDC discovery responded, but issuer did not exactly match ${expected_issuer}"
+    else
+      fail "${scope_label} OIDC discovery (/.well-known/openid-configuration) failed or returned invalid JSON"
+    fi
+  fi
+}
+
+validate_jwks_json() {
+  local body="$1"
+  local scope_label="$2"
+  if [[ -z "${body}" ]]; then
+    fail "${scope_label} JWKS (/oauth/v2/keys) returned empty response"
+    return
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    local count
+    count="$(python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    keys = d.get("keys", [])
+    print(len(keys) if isinstance(keys, list) else -1)
+except Exception:
+    print(-1)
+' <<< "${body}" 2>/dev/null || echo "-1")"
+    if [[ "${count}" =~ ^[0-9]+$ ]] && (( count > 0 )); then
+      pass "${scope_label} JWKS (/oauth/v2/keys) valid (${count} active signing key(s))"
+    else
+      fail "${scope_label} JWKS (/oauth/v2/keys) invalid or empty keys array"
+    fi
+  elif [[ "${body}" == *"\"keys\""* ]]; then
+    pass "${scope_label} JWKS (/oauth/v2/keys) responded with keys"
+  else
+    fail "${scope_label} JWKS (/oauth/v2/keys) invalid response"
+  fi
+}
+
 if [[ "${RUN_INTERNAL}" == "true" ]]; then
   log "INFO" "Running internal smoke tests against ${PROXY_URL} (Host: ${ZITADEL_DOMAIN})..."
   check_http_internal "/debug/ready" "^200$" "ZITADEL readiness"
@@ -83,24 +161,24 @@ if [[ "${RUN_INTERNAL}" == "true" ]]; then
     -H "X-Forwarded-Proto: ${ZITADEL_PUBLIC_SCHEME:-https}" \
     -H "X-Forwarded-Host: ${ZITADEL_DOMAIN}" \
     "${PROXY_URL}/.well-known/openid-configuration" 2>/dev/null || true)"
-  if [[ -n "${oidc_body}" && "${oidc_body}" == *"\"issuer\":\"${ZITADEL_BASE_URL}\""* ]]; then
-    pass "Internal OIDC discovery issuer matches ${ZITADEL_BASE_URL}"
-  elif [[ -n "${oidc_body}" && "${oidc_body}" == *"\"issuer\""* ]]; then
-    warn "Internal OIDC discovery responded, but issuer did not exactly match ${ZITADEL_BASE_URL}"
-  else
-    fail "Internal OIDC discovery (/.well-known/openid-configuration) failed or returned invalid JSON"
-  fi
+  validate_oidc_discovery_json "${oidc_body}" "${ZITADEL_BASE_URL}" "Internal"
+
+  jwks_body="$(curl -fsS -m "${TIMEOUT}" \
+    -H "Host: ${ZITADEL_DOMAIN}" \
+    -H "X-Forwarded-Proto: ${ZITADEL_PUBLIC_SCHEME:-https}" \
+    -H "X-Forwarded-Host: ${ZITADEL_DOMAIN}" \
+    "${PROXY_URL}/oauth/v2/keys" 2>/dev/null || true)"
+  validate_jwks_json "${jwks_body}" "Internal"
 fi
 
 if [[ "${RUN_EXTERNAL}" == "true" ]]; then
   log "INFO" "Running external smoke tests against ${ZITADEL_BASE_URL}..."
 
   ext_oidc="$(curl -fsS -m "${TIMEOUT}" "${ZITADEL_BASE_URL}/.well-known/openid-configuration" 2>/dev/null || true)"
-  if [[ -n "${ext_oidc}" && "${ext_oidc}" == *"\"issuer\":\"${ZITADEL_BASE_URL}\""* ]]; then
-    pass "External OIDC discovery (${ZITADEL_BASE_URL}/.well-known/openid-configuration)"
-  else
-    fail "External OIDC discovery failed at ${ZITADEL_BASE_URL}/.well-known/openid-configuration"
-  fi
+  validate_oidc_discovery_json "${ext_oidc}" "${ZITADEL_BASE_URL}" "External"
+
+  ext_jwks="$(curl -fsS -m "${TIMEOUT}" "${ZITADEL_BASE_URL}/oauth/v2/keys" 2>/dev/null || true)"
+  validate_jwks_json "${ext_jwks}" "External"
 
   ext_login_code="$(curl -sS -o /dev/null -w '%{http_code}' -m "${TIMEOUT}" "${ZITADEL_BASE_URL}/ui/v2/login/healthy" 2>/dev/null || echo "000")"
   if [[ "${ext_login_code}" == "200" ]]; then

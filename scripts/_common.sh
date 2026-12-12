@@ -143,7 +143,29 @@ send_alert() {
   escaped="${escaped//$'\n'/\\n}"
   payload="{\"text\":\"[ewapp-identity][${host}][${severity}] ${escaped}\",\"content\":\"[ewapp-identity][${host}][${severity}] ${escaped}\"}"
 
-  curl -fsS -m 10 -H "Content-Type: application/json" -d "${payload}" "${ALERT_WEBHOOK_URL}" >/dev/null 2>&1 || true
+  if ! curl -fsS -m 10 -H "Content-Type: application/json" -d "${payload}" "${ALERT_WEBHOOK_URL}" >/dev/null 2>&1; then
+    log "WARN" "Failed to deliver alert webhook to configured ALERT_WEBHOOK_URL."
+  fi
+}
+
+resolve_project_path() {
+  local raw="$1"
+  if [[ -z "${raw}" ]]; then
+    return 0
+  fi
+  if [[ "${raw}" == /* ]]; then
+    printf '%s\n' "${raw}"
+  else
+    printf '%s/%s\n' "${PROJECT_DIR}" "${raw#./}"
+  fi
+}
+
+validate_pg_identifier() {
+  local value="$1"
+  local label="${2:-identifier}"
+  if [[ -z "${value}" || ! "${value}" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]]; then
+    die "Invalid PostgreSQL ${label}: '${value}'."
+  fi
 }
 
 sha256_file() {
@@ -165,6 +187,10 @@ meta_get() {
 }
 
 rotate_ops_logs() {
+  # Avoid dual-rotation race when system logrotate manages OPS_LOG_DIR (AUD-012)
+  if [[ -f "/etc/logrotate.d/ewapp-identity" ]]; then
+    return 0
+  fi
   [[ -f "${OPS_LOG_FILE}" ]] || return 0
   local size
   size="$(wc -c < "${OPS_LOG_FILE}" 2>/dev/null || echo 0)"

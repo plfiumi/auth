@@ -44,11 +44,36 @@ jobs:
               print(f"OK: {path}")
           '
 
+      - name: Validate Prometheus & Alertmanager configs
+        run: |
+          docker run --rm --entrypoint promtool \
+            -v "${PWD}/observability:/etc/prometheus:ro" \
+            prom/prometheus:v3.2.1 check config /etc/prometheus/prometheus.yml
+          docker run --rm --entrypoint promtool \
+            -v "${PWD}/observability:/etc/prometheus:ro" \
+            prom/prometheus:v3.2.1 check rules /etc/prometheus/alerts.yml
+          docker run --rm --entrypoint amtool \
+            -v "${PWD}/observability:/etc/alertmanager:ro" \
+            prom/alertmanager:v0.28.1 check-config /etc/alertmanager/alertmanager.yml
+
+      - name: Validate Terraform formatting and schema
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Run terraform fmt & validate
+        working-directory: terraform
+        run: |
+          terraform fmt -check -recursive
+          terraform init -backend=false
+          terraform validate
+
       - name: Verify automation dry-run (systemd & cron)
         run: |
           cp .env.example .env
           chmod 600 .env
           bash scripts/install-automation.sh --mode systemd --with-dr-drill --dry-run >/dev/null
+          bash scripts/install-automation.sh --mode systemd --with-dr-drill --auto-update --dry-run >/dev/null
           bash scripts/install-automation.sh --mode cron --with-dr-drill --dry-run >/dev/null
           rm -f .env
 

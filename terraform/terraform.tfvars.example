@@ -3,9 +3,17 @@ zitadel_port             = "443"
 zitadel_insecure         = false
 zitadel_jwt_profile_file = "../secrets/zitadel-terraform-sa.json"
 
-org_name     = "eWapp"
-project_name = "eWapp Platform"
-web_app_name = "eWapp Web"
+org_name             = "eWapp"
+project_name         = "eWapp Platform"
+web_app_name         = "eWapp Web"
+default_redirect_uri = "https://app.ewapp.com.ar/"
+
+# Strict licensing & MFA enforcement (AUD-009)
+has_project_check       = true
+project_role_check      = true
+allow_self_registration = false
+force_mfa               = false
+force_mfa_local_only    = true
 
 oidc_redirect_uris = [
   "https://app.ewapp.com.ar/auth/callback",
@@ -14,3 +22,11 @@ oidc_redirect_uris = [
 oidc_post_logout_redirect_uris = [
   "https://app.ewapp.com.ar/",
 ]
+
+# Example licensed customer / third-party organizations (Project Grants)
+licensed_orgs = {
+  # acme = {
+  #   name      = "Cliente Acme S.A."
+  #   role_keys = ["admin", "user"]
+  # }
+}
