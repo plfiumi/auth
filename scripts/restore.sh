@@ -8,6 +8,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/_common.sh"
 
 AUTO_CONFIRM=false
+if [[ "${RESTORE_CONFIRM:-}" == "yes" ]]; then
+  AUTO_CONFIRM=true
+fi
 BACKUP_FILE=""
 
 while [[ $# -gt 0 ]]; do
@@ -33,7 +36,9 @@ done
 
 [[ -n "${BACKUP_FILE}" ]] || die "Usage: $0 [--yes] <path_to_backup_file.dump>"
 [[ -f "${BACKUP_FILE}" ]] || die "Backup file not found: ${BACKUP_FILE}"
+[[ -s "${BACKUP_FILE}" ]] || die "Backup file is empty: ${BACKUP_FILE}"
 
+require_docker_access
 acquire_lock
 
 wait_for_service_healthy postgres 60 || die "Postgres must be healthy before restoring."
@@ -42,9 +47,10 @@ log "INFO" "Validating backup archive ${BACKUP_FILE}..."
 dc exec -T postgres pg_restore --list < "${BACKUP_FILE}" >/dev/null || die "Invalid or corrupted backup file: ${BACKUP_FILE}"
 
 if [[ "${AUTO_CONFIRM}" != "true" ]]; then
-  read -r -p "This will overwrite database '${POSTGRES_DB}' from '${BACKUP_FILE}'. Continue? [y/N] " reply
-  if [[ ! "${reply}" =~ ^[Yy]$ ]]; then
-    log "INFO" "Restore cancelled by user."
+  reply=""
+  read -r -p "This will DROP and overwrite database '${POSTGRES_DB}' from '${BACKUP_FILE}'. Type 'yes' to continue: " reply || true
+  if [[ "${reply}" != "yes" ]]; then
+    log "INFO" "Restore cancelled by user (explicit 'yes' confirmation not provided)."
     exit 0
   fi
 fi
@@ -63,10 +69,11 @@ log "INFO" "Restoring data from ${BACKUP_FILE}..."
 dc exec -T postgres pg_restore -U "${POSTGRES_ADMIN_USER}" -d "${POSTGRES_DB}" --no-owner --no-privileges < "${BACKUP_FILE}"
 
 log "INFO" "Starting stack..."
-dc up -d
+dc up -d --wait
 wait_for_service_healthy postgres 60
 wait_for_service_healthy zitadel-api 180
 wait_for_service_healthy zitadel-login 180
 wait_for_service_healthy proxy 60
+dc ps --format "table {{.Service}}\t{{.Status}}"
 
 log "INFO" "Restore complete!"

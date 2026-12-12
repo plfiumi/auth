@@ -24,10 +24,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+require_docker_access
 acquire_lock
 rotate_ops_logs
 
-mkdir -p "${BACKUP_DIR}"
+mkdir -p "${BACKUP_DIR}" 2>/dev/null || die "Cannot create or write backup directory '${BACKUP_DIR}'. Re-run with sudo if needed (e.g. sudo $0)."
 chmod 700 "${BACKUP_DIR}" 2>/dev/null || true
 
 TIMESTAMP="$(date -u +%Y%m%d_%H%M%SZ)"
@@ -51,6 +52,7 @@ fi
 # Verify custom-format archive readability before finalizing.
 dc exec -T postgres pg_restore --list < "${TMP_FILE}" >/dev/null || die "Backup verification (pg_restore --list) failed."
 
+chmod 600 "${TMP_FILE}"
 mv -f "${TMP_FILE}" "${BACKUP_FILE}"
 chmod 600 "${BACKUP_FILE}"
 printf 'timestamp=%s\ntag=%s\nzitadel_version=%s\npostgres_image=%s\ndatabase=%s\n' \
@@ -88,6 +90,22 @@ prune_group() {
 prune_group "zitadel_daily_*.dump" "${BACKUP_RETENTION_DAYS}" "${BACKUP_MIN_KEEP}"
 prune_group "zitadel_manual_*.dump" "${BACKUP_RETENTION_DAYS}" "${BACKUP_MIN_KEEP}"
 prune_group "zitadel_pre-update_*.dump" "${PRE_UPDATE_BACKUP_RETENTION_DAYS}" 3
+
+if [[ -n "${BACKUP_RCLONE_REMOTE}" ]]; then
+  if command -v rclone >/dev/null 2>&1; then
+    log "INFO" "Syncing backup to offsite rclone remote: ${BACKUP_RCLONE_REMOTE}..."
+    if rclone copy "${BACKUP_FILE}" "${BACKUP_RCLONE_REMOTE}" >/dev/null 2>&1 \
+      && rclone copy "${BACKUP_FILE}.meta" "${BACKUP_RCLONE_REMOTE}" >/dev/null 2>&1; then
+      log "INFO" "Offsite rclone sync complete."
+    else
+      warn_msg="Offsite rclone sync failed for ${BACKUP_FILE} -> ${BACKUP_RCLONE_REMOTE} (local backup preserved)."
+      log "WARN" "${warn_msg}"
+      send_alert "WARN" "${warn_msg}"
+    fi
+  else
+    log "WARN" "BACKUP_RCLONE_REMOTE is set (${BACKUP_RCLONE_REMOTE}), but 'rclone' is not installed. Skipping offsite sync."
+  fi
+fi
 
 # Print the final backup path on stdout last line when invoked by scripts.
 printf '%s\n' "${BACKUP_FILE}"

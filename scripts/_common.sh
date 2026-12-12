@@ -34,9 +34,10 @@ load_env_file() {
 load_env_file
 
 BACKUP_DIR="${BACKUP_DIR:-/opt/ewapp-identity/backups}"
-BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-14}"
+BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-7}"
 BACKUP_MIN_KEEP="${BACKUP_MIN_KEEP:-5}"
 PRE_UPDATE_BACKUP_RETENTION_DAYS="${PRE_UPDATE_BACKUP_RETENTION_DAYS:-30}"
+BACKUP_RCLONE_REMOTE="${BACKUP_RCLONE_REMOTE:-}"
 OPS_LOG_DIR="${OPS_LOG_DIR:-/var/log/ewapp-identity}"
 OPS_LOG_MAX_BYTES="${OPS_LOG_MAX_BYTES:-10485760}"
 OPS_LOG_KEEP="${OPS_LOG_KEEP:-10}"
@@ -70,6 +71,12 @@ die() {
 
 dc() {
   docker compose --project-directory "${PROJECT_DIR}" -f "${COMPOSE_FILE}" --env-file "${ENV_FILE}" "$@"
+}
+
+require_docker_access() {
+  if ! docker info >/dev/null 2>&1; then
+    die "Cannot access the Docker daemon. Ensure Docker is running and re-run with sudo if needed (e.g. sudo $0)."
+  fi
 }
 
 acquire_lock() {

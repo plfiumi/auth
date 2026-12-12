@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Safe, automated ZITADEL updater with pre-update backup, major-version guard, and rollback.
-# Usage: ./scripts/update.sh [--check] [--auto] [--allow-major] [--version vX.Y.Z]
+# Usage: ./scripts/update.sh [--check] [--auto] [--allow-major] [--skip-backup] [--version vX.Y.Z]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -10,6 +10,7 @@ source "${SCRIPT_DIR}/_common.sh"
 CHECK_ONLY=false
 AUTO_MODE=false
 ALLOW_MAJOR="${AUTO_UPDATE_ALLOW_MAJOR}"
+SKIP_PRE_UPDATE_BACKUP="${SKIP_PRE_UPDATE_BACKUP:-0}"
 TARGET_VERSION=""
 
 while [[ $# -gt 0 ]]; do
@@ -26,6 +27,10 @@ while [[ $# -gt 0 ]]; do
       ALLOW_MAJOR=true
       shift
       ;;
+    --skip-backup)
+      SKIP_PRE_UPDATE_BACKUP=1
+      shift
+      ;;
     --version)
       TARGET_VERSION="${2:?--version requires a tag like v4.14.0}"
       shift 2
@@ -36,6 +41,7 @@ Usage: $0 [OPTIONS]
   --check           Check whether a newer ZITADEL version is available and exit.
   --auto, -y        Run non-interactively (for cron/systemd).
   --allow-major     Allow upgrading across major versions (e.g. v4 -> v5).
+  --skip-backup     Skip automatic pre-update backup (or set SKIP_PRE_UPDATE_BACKUP=1).
   --version TAG     Update to a specific ZITADEL tag (e.g. v4.14.0) instead of latest.
 EOF
       exit 0
@@ -118,6 +124,8 @@ if [[ "${CHECK_ONLY}" == "true" ]]; then
   exit 0
 fi
 
+require_docker_access
+
 if [[ "${AUTO_MODE}" != "true" ]]; then
   read -r -p "Update ZITADEL from ${CURRENT_VERSION} to ${TARGET_VERSION}? [y/N] " reply
   if [[ ! "${reply}" =~ ^[Yy]$ ]]; then
@@ -126,10 +134,15 @@ if [[ "${AUTO_MODE}" != "true" ]]; then
   fi
 fi
 
-# 1. Verified pre-update backup
-log "INFO" "Creating verified pre-update backup before upgrading..."
-PRE_UPDATE_BACKUP="$("${SCRIPT_DIR}/backup.sh" --tag pre-update | tail -n1)"
-[[ -f "${PRE_UPDATE_BACKUP}" ]] || die "Pre-update backup failed; aborting update."
+# 1. Verified pre-update backup (unless explicitly skipped)
+PRE_UPDATE_BACKUP=""
+if [[ "${SKIP_PRE_UPDATE_BACKUP}" == "1" || "${SKIP_PRE_UPDATE_BACKUP}" == "true" ]]; then
+  log "WARN" "Skipping pre-update backup (SKIP_PRE_UPDATE_BACKUP=${SKIP_PRE_UPDATE_BACKUP})."
+else
+  log "INFO" "Creating verified pre-update backup before upgrading..."
+  PRE_UPDATE_BACKUP="$("${SCRIPT_DIR}/backup.sh" --tag pre-update | tail -n1)"
+  [[ -f "${PRE_UPDATE_BACKUP}" ]] || die "Pre-update backup failed; aborting update."
+fi
 
 # 2. Update ZITADEL_VERSION in .env and pull images before stopping services
 set_env_var "ZITADEL_VERSION" "${TARGET_VERSION}"
@@ -145,11 +158,13 @@ rollback_update() {
   log "ERROR" "Update to ${TARGET_VERSION} failed. Initiating rollback to ${CURRENT_VERSION}..."
   set_env_var "ZITADEL_VERSION" "${CURRENT_VERSION}"
   export ZITADEL_VERSION="${CURRENT_VERSION}"
-  if [[ "${AUTO_ROLLBACK_ON_FAILURE}" == "true" ]]; then
+  if [[ "${AUTO_ROLLBACK_ON_FAILURE}" == "true" && -n "${PRE_UPDATE_BACKUP}" && -f "${PRE_UPDATE_BACKUP}" ]]; then
     "${SCRIPT_DIR}/restore.sh" --yes "${PRE_UPDATE_BACKUP}" || die "CRITICAL: Automatic rollback failed! Manual intervention required (backup: ${PRE_UPDATE_BACKUP})."
     send_alert "WARN" "ZITADEL update ${CURRENT_VERSION} -> ${TARGET_VERSION} failed; rolled back automatically to ${CURRENT_VERSION}."
+  elif [[ "${AUTO_ROLLBACK_ON_FAILURE}" == "true" ]]; then
+    die "ZITADEL update failed and no pre-update backup is available to restore (.env reverted to ${CURRENT_VERSION})."
   else
-    die "ZITADEL update failed (AUTO_ROLLBACK_ON_FAILURE=false). Pre-update backup: ${PRE_UPDATE_BACKUP}"
+    die "ZITADEL update failed (AUTO_ROLLBACK_ON_FAILURE=false). Pre-update backup: ${PRE_UPDATE_BACKUP:-none}"
   fi
 }
 
@@ -164,7 +179,7 @@ if ! dc run --rm zitadel-api setup --masterkey "${ZITADEL_MASTERKEY}"; then
 fi
 
 log "INFO" "Starting updated ZITADEL services..."
-if ! dc up -d; then
+if ! dc up -d --wait; then
   rollback_update
   exit 1
 fi
@@ -173,6 +188,8 @@ if ! wait_for_service_healthy zitadel-api 180 || ! wait_for_service_healthy zita
   rollback_update
   exit 1
 fi
+
+dc ps --format "table {{.Service}}\t{{.Status}}"
 
 log "INFO" "ZITADEL successfully updated from ${CURRENT_VERSION} to ${TARGET_VERSION}."
 send_alert "INFO" "ZITADEL updated successfully: ${CURRENT_VERSION} -> ${TARGET_VERSION}."

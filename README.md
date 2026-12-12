@@ -31,8 +31,9 @@ Internet ──HTTPS (443)──▶ Host Nginx ──HTTP (127.0.0.1:8080)──
                                                                                                                                 postgres:5432
 ```
 
-- **TLS Termination**: Host Nginx handles HTTPS on port `443` and proxies to Traefik on `127.0.0.1:8080` (`${PROXY_BIND_IP}:${PROXY_HTTP_PUBLISHED_PORT}`).
-- **Proxy Trust**: Traefik runs on entrypoint `web` (`:80`), trusts `X-Forwarded-*` headers from `${PROXY_TRUSTED_IPS}`, and communicates with `zitadel-api` over cleartext HTTP/2 (`h2c`).
+- **TLS Termination**: Host Nginx handles HTTPS on port `443` and proxies to Traefik on `127.0.0.1:8080` (`${PROXY_HTTP_BIND_IP}:${PROXY_HTTP_PUBLISHED_PORT}`).
+- **Proxy Trust**: Traefik runs on entrypoint `web` (`:80`), trusts `X-Forwarded-*` headers from `${TRAEFIK_TRUSTED_IPS}`, and communicates with `zitadel-api` over cleartext HTTP/2 (`h2c`).
+- **Container Hardening**: All four services enforce `security_opt: ["no-new-privileges:true"]`. `zitadel-api` and `zitadel-login` retain `user: "0"` (and `start-from-init --masterkey` on `zitadel-api`) to preserve `zitadel-bootstrap` PAT sharing permissions across restarts and upgrades.
 - **Bootstrap PAT Sharing**: On initialization, `zitadel-api` generates a machine user Personal Access Token (`login-client.pat`) on the shared `zitadel-bootstrap` volume; `zitadel-login` mounts it read-only to authenticate against `http://zitadel-api:8080`.
 
 ---
@@ -58,7 +59,7 @@ Internet ──HTTPS (443)──▶ Host Nginx ──HTTP (127.0.0.1:8080)──
 - **OS**: Ubuntu 24.04 (or compatible Linux host for operational scripts, `flock`, `cron`, and `logrotate`).
 - **Docker** & **Docker Compose v2** (`docker compose`).
 - **Host Nginx** configured to terminate TLS and forward `Host`, `X-Forwarded-Proto`, `X-Forwarded-For` (with HTTP/1.1 or HTTP/2 for gRPC/Web) to `http://127.0.0.1:8080`.
-- **Optional CLI tools** used by scripts: `curl`, `gzip`, `python3` (falls back to `grep`/`sed` for GitHub API parsing if absent), and `flock`.
+- **Optional CLI tools** used by scripts: `curl`, `gzip`, `python3` (falls back to `grep`/`sed` for GitHub API parsing if absent), `flock`, and `rclone` (for optional offsite backup sync).
 
 ---
 
@@ -80,7 +81,7 @@ Internet ──HTTPS (443)──▶ Host Nginx ──HTTP (127.0.0.1:8080)──
 
 3. **Start the stack**:
    ```bash
-   docker compose up -d
+   docker compose up -d --wait
    ```
 
 4. **Make operational scripts executable**:
@@ -90,7 +91,7 @@ Internet ──HTTPS (443)──▶ Host Nginx ──HTTP (127.0.0.1:8080)──
 
 5. **Verify container health**:
    ```bash
-   docker compose ps
+   docker compose ps --format "table {{.Service}}\t{{.Status}}"
    ```
 
 ---
@@ -107,9 +108,9 @@ All configuration is driven by `.env` (see `.env.example` for defaults):
 | `ZITADEL_EXTERNALPORT` | `443` | External HTTPS port advertised by ZITADEL |
 | `ZITADEL_EXTERNALSECURE` | `true` | Marks external URLs as HTTPS |
 | `ZITADEL_BASE_URL` | `https://auth.ewapp.com.ar` | Base URL used for Login V2, OIDC, and SAML login/logout URLs |
-| `PROXY_BIND_IP` | `127.0.0.1` | Host IP Traefik binds to |
+| `PROXY_HTTP_BIND_IP` | `127.0.0.1` | Host IP Traefik binds to (`127.0.0.1` for local Nginx; set `0.0.0.0` if an external proxy connects by IP; legacy `PROXY_BIND_IP` still accepted as fallback) |
 | `PROXY_HTTP_PUBLISHED_PORT` | `8080` | Host port mapped to Traefik `:80` |
-| `PROXY_TRUSTED_IPS` | `127.0.0.1/32,10.0.0.0/8,...` | Trusted CIDR ranges for `X-Forwarded-*` headers |
+| `TRAEFIK_TRUSTED_IPS` | `127.0.0.1/32,10.0.0.0/8,...` | Trusted CIDR ranges for `X-Forwarded-*` headers (legacy `PROXY_TRUSTED_IPS` still accepted as fallback) |
 | `TRAEFIK_DASHBOARD_ENABLED` | `false` | Enables/disables Traefik dashboard |
 | `TRAEFIK_LOG_LEVEL` | `INFO` | Traefik log level |
 | `TRAEFIK_ACCESSLOG_ENABLED` | `true` | Enables/disables Traefik access logs |
@@ -130,9 +131,9 @@ All configuration is driven by `.env` (see `.env.example` for defaults):
 ### SMTP Notifications
 | Variable | Default / Example | Description |
 | :--- | :--- | :--- |
-| `SMTP_HOST` | `smtp.gmail.com:587` | SMTP server host and port |
-| `SMTP_USER` | `your_email@gmail.com` | SMTP username |
-| `SMTP_PASSWORD` | `your_app_password` | SMTP password or app password |
+| `SMTP_HOST` | `smtp-relay.brevo.com:587` | SMTP server host and port (Brevo example) |
+| `SMTP_USER` | `your_brevo_smtp_login` | SMTP username |
+| `SMTP_PASSWORD` | `your_brevo_smtp_key` | SMTP password or relay key |
 | `SMTP_SENDER_ADDRESS` | `auth@ewapp.com.ar` | Outgoing From email address |
 | `SMTP_SENDER_NAME` | `"eWapp Auth"` | Outgoing From display name |
 | `SMTP_TLS` | `true` | Enforce TLS for SMTP |
@@ -144,8 +145,9 @@ All configuration is driven by `.env` (see `.env.example` for defaults):
 | `ZITADEL_ACCESS_LOG_STDOUT_ENABLED` | `true` | Enables ZITADEL stdout access logs |
 | `ZITADEL_INSTRUMENTATION_*` / `LOGIN_OTEL_*` | `none` / `grpc` | Optional OpenTelemetry trace exporter settings |
 | `BACKUP_DIR` | `/opt/ewapp-identity/backups` | Destination directory for `.dump` and `.meta` files |
-| `BACKUP_RETENTION_DAYS` / `BACKUP_MIN_KEEP` | `14` / `5` | Retention window and minimum kept dumps for `daily` & `manual` backups |
+| `BACKUP_RETENTION_DAYS` / `BACKUP_MIN_KEEP` | `7` / `5` | Retention window and minimum kept dumps for `daily` & `manual` backups |
 | `PRE_UPDATE_BACKUP_RETENTION_DAYS` | `30` | Retention days for `pre-update` backups (always keeps at least 3) |
+| `BACKUP_RCLONE_REMOTE` | *(empty)* | Optional `rclone` remote (e.g. `s3:ewapp-backups/zitadel`) for offsite backup copy |
 | `OPS_LOG_DIR` | `/var/log/ewapp-identity` | Directory for `ewapp-identity.log` (falls back to `./logs` if not writable) |
 | `OPS_LOG_MAX_BYTES` / `OPS_LOG_KEEP` | `10485760` / `10` | Script-level log rotation threshold (10 MiB) and rotated `.gz` count |
 | `AUTO_UPDATE_ALLOW_MAJOR` | `false` | Blocks automatic major version upgrades unless `true` or `--allow-major` |
@@ -162,34 +164,36 @@ All scripts source `scripts/_common.sh`, automatically parse `.env`, prevent con
 
 ### 1. Backup (`scripts/backup.sh`)
 ```bash
-./scripts/backup.sh [--tag daily|pre-update|manual]
+sudo ./scripts/backup.sh [--tag daily|pre-update|manual]
 ```
-- Waits for `postgres` to be healthy.
-- Streams a PostgreSQL custom-format dump (`pg_dump -F c`) to a temporary file and verifies readability with `pg_restore --list` before finalizing.
-- Writes `zitadel_<tag>_<YYYYMMDD_HHMMSSZ>.dump` (`chmod 600`) and a `.meta` file containing timestamp, tag, ZITADEL version, Postgres image, and database name.
-- Enforces tiered retention per tag group (`daily`, `manual`, `pre-update`).
+- Verifies Docker daemon access upfront (instructing to run with `sudo` if inaccessible) and waits for `postgres` to be healthy.
+- Streams a PostgreSQL custom-format dump (`pg_dump -F c`) to a `.tmp` file guarded by an `EXIT` cleanup `trap`, verifies it is non-empty (`-s`) and readable with `pg_restore --list`, then moves it with `chmod 600` to `zitadel_<tag>_<YYYYMMDD_HHMMSSZ>.dump` alongside a `.meta` file.
+- Enforces tiered retention per tag group (`BACKUP_RETENTION_DAYS`, default `7`, for `daily` and `manual`; `PRE_UPDATE_BACKUP_RETENTION_DAYS` for `pre-update`).
+- If `BACKUP_RCLONE_REMOTE` is configured and `rclone` is installed, copies the verified `.dump` and `.meta` offsite.
 
 ### 2. Restore (`scripts/restore.sh`)
 ```bash
-./scripts/restore.sh [--yes] /opt/ewapp-identity/backups/<file>.dump
+sudo ./scripts/restore.sh /opt/ewapp-identity/backups/<file>.dump
+RESTORE_CONFIRM=yes sudo -E ./scripts/restore.sh /opt/ewapp-identity/backups/<file>.dump
 ```
-- Verifies `postgres` is healthy and validates the dump archive with `pg_restore --list`.
-- Prompts for confirmation unless `--yes` (`-y`) is passed.
-- Stops `zitadel-login` and `zitadel-api`, terminates active database connections, drops and recreates `POSTGRES_DB`, restores with `--no-owner --no-privileges`, brings the stack up, and waits for all services (`postgres`, `zitadel-api`, `zitadel-login`, `proxy`) to report healthy.
+- Verifies Docker daemon access, waits for `postgres` to be healthy, and validates the dump archive with `pg_restore --list` **before** stopping containers or dropping the database.
+- Requires explicit confirmation: typing `yes` interactively, setting `RESTORE_CONFIRM=yes`, or passing `--yes` (`-y`).
+- Stops `zitadel-login` and `zitadel-api`, terminates active database connections, drops and recreates `POSTGRES_DB`, restores with `--no-owner --no-privileges`, brings the stack up with `docker compose up -d --wait`, verifies service health, and prints `docker compose ps --format "table {{.Service}}\t{{.Status}}"`.
 
 ### 3. Update ZITADEL (`scripts/update.sh`)
 ```bash
 ./scripts/update.sh --check                 # Check for newer stable releases
-./scripts/update.sh                         # Interactive upgrade to latest stable release
-./scripts/update.sh --auto                  # Non-interactive minor/patch upgrade
-./scripts/update.sh --version v4.14.0       # Upgrade to a specific vX.Y.Z tag
-./scripts/update.sh --allow-major           # Permit major version bumps (e.g. v4 -> v5)
+sudo ./scripts/update.sh                    # Interactive upgrade to latest stable release
+sudo ./scripts/update.sh --auto             # Non-interactive minor/patch upgrade
+sudo ./scripts/update.sh --skip-backup      # Skip pre-update backup (or SKIP_PRE_UPDATE_BACKUP=1)
+sudo ./scripts/update.sh --version v4.14.0  # Upgrade to a specific vX.Y.Z tag
+sudo ./scripts/update.sh --allow-major      # Permit major version bumps (e.g. v4 -> v5)
 ```
 - Queries the GitHub Releases API for the latest non-draft, non-prerelease `vX.Y.Z` tag (unless `--version` is specified).
 - Prevents accidental major-version jumps unless `--allow-major` or `AUTO_UPDATE_ALLOW_MAJOR=true` is set (sends a `WARN` alert when blocked).
-- Creates a verified `pre-update` backup via `backup.sh --tag pre-update`.
+- Automatically runs `scripts/backup.sh --tag pre-update` before pulling images or running migrations (unless `--skip-backup` or `SKIP_PRE_UPDATE_BACKUP=1` is set).
 - Updates `ZITADEL_VERSION` in `.env` and pulls `zitadel-api` and `zitadel-login` images before stopping running services (reverts `.env` if pull fails).
-- Stops `zitadel-login` and `zitadel-api`, runs `zitadel-api setup --masterkey ...` migrations, restarts the stack, and checks healthchecks.
+- Stops `zitadel-login` and `zitadel-api`, runs `zitadel-api setup --masterkey ...` migrations, brings the stack up with `docker compose up -d --wait`, verifies healthchecks, and prints `docker compose ps --format "table {{.Service}}\t{{.Status}}"`.
 - If migrations, startup, or healthchecks fail and `AUTO_ROLLBACK_ON_FAILURE=true`, automatically reverts `.env` and restores the `pre-update` backup via `restore.sh --yes`.
 
 ### 4. Periodic Maintenance (`scripts/maintain.sh`)

@@ -11,12 +11,14 @@ services:
     image: ${TRAEFIK_IMAGE}
     restart: unless-stopped
     logging: *default-logging
+    security_opt:
+      - no-new-privileges:true
     command:
       - --providers.docker=true
       - --providers.docker.exposedbydefault=false
       - --providers.docker.network=zitadel
       - --entrypoints.web.address=:80
-      - --entrypoints.web.forwardedHeaders.trustedIPs=${PROXY_TRUSTED_IPS:-127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+      - --entrypoints.web.forwardedHeaders.trustedIPs=${TRAEFIK_TRUSTED_IPS:-${PROXY_TRUSTED_IPS:-127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}}
       - --api.dashboard=${TRAEFIK_DASHBOARD_ENABLED:-false}
       - --api.insecure=false
       - --ping=true
@@ -24,7 +26,7 @@ services:
       - --log.level=${TRAEFIK_LOG_LEVEL:-INFO}
       - --accesslog=${TRAEFIK_ACCESSLOG_ENABLED:-true}
     ports:
-      - ${PROXY_BIND_IP:-127.0.0.1}:${PROXY_HTTP_PUBLISHED_PORT:-8080}:80
+      - ${PROXY_HTTP_BIND_IP:-${PROXY_BIND_IP:-127.0.0.1}}:${PROXY_HTTP_PUBLISHED_PORT:-8080}:80
     healthcheck:
       test:
         - CMD
@@ -49,6 +51,8 @@ services:
     image: ghcr.io/zitadel/zitadel:${ZITADEL_VERSION}
     restart: unless-stopped
     logging: *default-logging
+    security_opt:
+      - no-new-privileges:true
     # Root is required so zitadel-api and zitadel-login share the bootstrap PAT volume cleanly.
     user: "0"
     command: start-from-init --masterkey "${ZITADEL_MASTERKEY}"
@@ -128,6 +132,8 @@ services:
     image: ghcr.io/zitadel/zitadel-login:${ZITADEL_VERSION}
     restart: unless-stopped
     logging: *default-logging
+    security_opt:
+      - no-new-privileges:true
     user: "0"
     environment:
       ZITADEL_API_URL: http://zitadel-api:8080
@@ -177,6 +183,8 @@ services:
     image: ${POSTGRES_IMAGE}
     restart: unless-stopped
     logging: *default-logging
+    security_opt:
+      - no-new-privileges:true
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD}
       POSTGRES_USER: ${POSTGRES_ADMIN_USER}
