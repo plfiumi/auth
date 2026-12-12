@@ -10,6 +10,22 @@ El formato se basa en [Keep a Changelog 1.1.0](https://keepachangelog.com/es-ES/
 
 ---
 
+## [1.1.1] — 2026-12-12
+
+> **Tag Git:** `v1.1.1` *(Hotfix post-despliegue de `v1.1.0`)*
+
+### Fixed (Corregido)
+- **Variables de pool PostgreSQL en ZITADEL v4 (`docker-compose.yml`):** corregidos nombres de variables a `ZITADEL_DATABASE_POSTGRES_MAXOPENCONNS` y `ZITADEL_DATABASE_POSTGRES_MAXIDLECONNS` (antes tenían el segmento erróneo `_USER_`).
+- **Rol de monitoreo PostgreSQL (`scripts/setup-db-exporter-role.sh`, `.env.example`, `scripts/doctor.sh`):**
+  - Renombrado usuario default de `pg_exporter` a `zitadel_exporter` porque PostgreSQL reserva el prefijo `pg_*`.
+  - Silenciada la salida estándar de `psql` (`psql -q ... >/dev/null`) y separada la asignación de contraseña para que `set_config` ni errores `CONTEXT` impriman nunca credenciales en consola/logs.
+  - Agregada validación explícita contra prefijo `pg_` en `setup-db-exporter-role.sh` y `doctor.sh`.
+- **Verificación de propietario UID en secreto de masterkey (`scripts/doctor.sh`, `docker-compose.secrets.yml`):** `doctor.sh` ahora detecta si `secrets/zitadel_masterkey` (`chmod 400`) pertenece a un UID distinto de `ZITADEL_UID` (`1000`), evitando fallos de permiso al iniciar `zitadel-api`.
+- **Formato HTTP `000` en `scripts/smoke-test.sh`:** corregido doble `000000` cuando `curl` falla por conexión rechazada.
+- **Selección del backup más reciente en `scripts/test-restore.sh`:** cambiado ordenamiento de alfabético (`sort -r`, que priorizaba el tag `pre-update` sobre `manual`/`daily`) a fecha real de modificación (`-printf '%T@ %p\n' | sort -rn`).
+
+---
+
 ## [1.1.0] — 2026-12-12
 
 > **Tag Git:** `v1.1.0` · **Commits incluidos desde `v1.0.0`:** `dc0e9a3` → `500d785` → `8bfb355` → `33b39e1` → `ef43b15` + Suite Documental Integral y Remediación de Auditoría Ronda 1.

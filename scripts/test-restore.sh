@@ -43,7 +43,8 @@ if [[ -z "${BACKUP_FILE}" ]]; then
   BACKUP_FILE="$(
     find "${BACKUP_DIR}" -maxdepth 1 -type f \
       \( -name 'zitadel_*.dump' -o -name 'zitadel_*.dump.age' \) \
-      | sort -r | head -n1
+      -printf '%T@ %p\n' 2>/dev/null \
+      | sort -rn | head -n1 | cut -d' ' -f2-
   )"
   [[ -n "${BACKUP_FILE}" ]] || die "No backup files found in ${BACKUP_DIR}."
 fi

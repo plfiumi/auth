@@ -64,8 +64,12 @@ MASTERKEY_RESOLVED_FILE="$(resolve_project_path "${ZITADEL_MASTERKEY_HOST_FILE:-
 if [[ -n "${MASTERKEY_RESOLVED_FILE}" && -f "${MASTERKEY_RESOLVED_FILE}" ]]; then
   MASTERKEY_VALUE="$(tr -d '\r\n' < "${MASTERKEY_RESOLVED_FILE}")"
   mk_perm="$(stat -c '%a' "${MASTERKEY_RESOLVED_FILE}" 2>/dev/null || echo "")"
-  if [[ "${mk_perm}" != "400" && "${mk_perm}" != "600" ]]; then
-    warn "Masterkey file ${MASTERKEY_RESOLVED_FILE} permissions are ${mk_perm}; recommended: chmod 400"
+  mk_uid="$(stat -c '%u' "${MASTERKEY_RESOLVED_FILE}" 2>/dev/null || echo "")"
+  if [[ "${mk_perm}" != "400" && "${mk_perm}" != "600" && "${mk_perm}" != "440" ]]; then
+    warn "Masterkey file ${MASTERKEY_RESOLVED_FILE} permissions are ${mk_perm}; recommended: chmod 400 (owned by UID ${ZITADEL_UID:-1000})"
+  fi
+  if [[ -n "${mk_uid}" && "${mk_uid}" != "${ZITADEL_UID:-1000}" && "${mk_perm}" == "400" ]]; then
+    fail "Masterkey file ${MASTERKEY_RESOLVED_FILE} is chmod 400 owned by UID ${mk_uid}, but zitadel-api runs as UID ${ZITADEL_UID:-1000} (run: chown ${ZITADEL_UID:-1000}:${ZITADEL_GID:-1000} '${MASTERKEY_RESOLVED_FILE}')"
   fi
 else
   MASTERKEY_VALUE="${ZITADEL_MASTERKEY:-}"
@@ -123,6 +127,8 @@ fi
 
 if [[ -z "${POSTGRES_EXPORTER_USER:-}" || -z "${POSTGRES_EXPORTER_PASSWORD:-}" ]]; then
   warn "POSTGRES_EXPORTER_USER/PASSWORD not set; observability overlay will fall back to admin user (run setup-db-exporter-role.sh)"
+elif [[ "${POSTGRES_EXPORTER_USER}" == pg_* ]]; then
+  fail "POSTGRES_EXPORTER_USER ('${POSTGRES_EXPORTER_USER}') starts with 'pg_' which is reserved by PostgreSQL; rename to e.g. 'zitadel_exporter'"
 elif [[ "${POSTGRES_EXPORTER_PASSWORD}" == REPLACE_WITH_* ]]; then
   warn "POSTGRES_EXPORTER_PASSWORD still uses the example placeholder (update before enabling observability overlay)"
 else

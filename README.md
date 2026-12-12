@@ -138,7 +138,7 @@ Internet ──HTTPS (443)──▶ Host Nginx (TLS, HSTS, rate limits, bloquea 
 ```bash
 mkdir -p secrets && chmod 700 secrets
 printf '%s' "$(openssl rand -hex 16)" > secrets/zitadel_masterkey
-chmod 400 secrets/zitadel_masterkey
+chown 1000:1000 secrets/zitadel_masterkey && chmod 400 secrets/zitadel_masterkey
 # Configurar en .env:
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.secrets.yml
 #   ZITADEL_MASTERKEY_HOST_FILE=./secrets/zitadel_masterkey

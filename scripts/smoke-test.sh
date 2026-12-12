@@ -63,7 +63,8 @@ check_http_internal() {
     -H "Host: ${ZITADEL_DOMAIN}" \
     -H "X-Forwarded-Proto: ${ZITADEL_PUBLIC_SCHEME:-https}" \
     -H "X-Forwarded-Host: ${ZITADEL_DOMAIN}" \
-    "${PROXY_URL}${path}" 2>/dev/null || echo "000")"
+    "${PROXY_URL}${path}" 2>/dev/null || true)"
+  [[ -z "${code}" ]] && code="000"
   if [[ "${code}" =~ ${expected_regex} ]]; then
     pass "Internal ${label} (${path}) -> HTTP ${code}"
   else
@@ -180,14 +181,16 @@ if [[ "${RUN_EXTERNAL}" == "true" ]]; then
   ext_jwks="$(curl -fsS -m "${TIMEOUT}" "${ZITADEL_BASE_URL}/oauth/v2/keys" 2>/dev/null || true)"
   validate_jwks_json "${ext_jwks}" "External"
 
-  ext_login_code="$(curl -sS -o /dev/null -w '%{http_code}' -m "${TIMEOUT}" "${ZITADEL_BASE_URL}/ui/v2/login/healthy" 2>/dev/null || echo "000")"
+  ext_login_code="$(curl -sS -o /dev/null -w '%{http_code}' -m "${TIMEOUT}" "${ZITADEL_BASE_URL}/ui/v2/login/healthy" 2>/dev/null || true)"
+  [[ -z "${ext_login_code}" ]] && ext_login_code="000"
   if [[ "${ext_login_code}" == "200" ]]; then
     pass "External Login V2 health -> HTTP 200"
   else
     fail "External Login V2 health -> HTTP ${ext_login_code}"
   fi
 
-  ext_metrics_code="$(curl -sS -o /dev/null -w '%{http_code}' -m "${TIMEOUT}" "${ZITADEL_BASE_URL}/debug/metrics" 2>/dev/null || echo "000")"
+  ext_metrics_code="$(curl -sS -o /dev/null -w '%{http_code}' -m "${TIMEOUT}" "${ZITADEL_BASE_URL}/debug/metrics" 2>/dev/null || true)"
+  [[ -z "${ext_metrics_code}" ]] && ext_metrics_code="000"
   if [[ "${ext_metrics_code}" =~ ^(403|404)$ ]]; then
     pass "External /debug/metrics is blocked (HTTP ${ext_metrics_code})"
   else

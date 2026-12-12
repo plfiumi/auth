@@ -87,7 +87,7 @@ La evaluación baseline (`ef43b15`) identificó **18 hallazgos concretos** (1 Cr
   - `docker-compose.yml#L125,L128` y `.env.example#L40`: `POSTGRES_SSL_MODE=disable`.
 - **Riesgo e Impacto:** El contenedor de monitoreo tiene privilegios de superusuario sobre la base de identidades (violación de mínimo privilegio). Además, `POSTGRES_SSL_MODE=disable` deja en claro el tráfico DB, lo cual es un riesgo crítico en cuanto PostgreSQL se externalice o se despliegue en multi-nodo.
 - **Remediación:**
-  1. Crear un rol dedicado `pg_exporter` con membresía exclusiva en el rol de sistema `pg_monitor` (`GRANT pg_monitor TO pg_exporter;`) y usar esas credenciales en `docker-compose.observability.yml`.
+  1. Crear un rol dedicado `zitadel_exporter` (evitando el prefijo reservado `pg_*` de PostgreSQL) con membresía exclusiva en el rol de sistema `pg_monitor` (`GRANT pg_monitor TO zitadel_exporter;`) y usar esas credenciales en `docker-compose.observability.yml`.
   2. Planificar `POSTGRES_SSL_MODE=verify-full` con PKI interna al pasar a Fase 2 (o habilitar TLS en Postgres gestionado).
 - **Criterio de Aceptación:** `postgres-exporter` falla si intenta escribir o leer tablas de `eventstore.*` / `projections.*`, pero exporta correctamente todas las métricas `pg_*`.
 
