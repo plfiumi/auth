@@ -104,8 +104,11 @@ docker run -d --rm \
   "${POSTGRES_IMAGE}" >/dev/null
 
 ready=false
-for _ in $(seq 1 30); do
-  if docker exec "${DRILL_CONTAINER}" pg_isready -U "${DRILL_USER}" -d "${DRILL_DB}" >/dev/null 2>&1; then
+for _ in $(seq 1 45); do
+  # Check TCP (-h 127.0.0.1) so we only proceed AFTER postgres finishes its
+  # temporary Unix-socket-only initdb phase and restarts the real server.
+  if docker exec "${DRILL_CONTAINER}" pg_isready -h 127.0.0.1 -U "${DRILL_USER}" -d "${DRILL_DB}" >/dev/null 2>&1 \
+    && docker exec "${DRILL_CONTAINER}" psql -h 127.0.0.1 -U "${DRILL_USER}" -d "${DRILL_DB}" -c "SELECT 1" >/dev/null 2>&1; then
     ready=true
     break
   fi
@@ -115,7 +118,7 @@ done
 
 log "INFO" "Restoring dump into ephemeral database '${DRILL_DB}'..."
 docker exec -i "${DRILL_CONTAINER}" pg_restore \
-  -U "${DRILL_USER}" -d "${DRILL_DB}" --no-owner --no-privileges --exit-on-error \
+  -h 127.0.0.1 -U "${DRILL_USER}" -d "${DRILL_DB}" --no-owner --no-privileges --exit-on-error \
   < "${RESTORE_SOURCE}" \
   || die "DR drill failed: pg_restore returned an error for ${BACKUP_FILE}."
 
