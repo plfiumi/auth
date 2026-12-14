@@ -1,0 +1,54 @@
+# Profile C — "Zero-Moment" Ultra-Minimal 2-Container Stack overlay (400 MB ceiling, ~185–250 MB real RSS).
+# Active containers (2): postgres (144m) + zitadel-api (256m, built-in Login V1 UI).
+# Disabled containers:   zitadel-login, bootstrap-init, proxy (Traefik), mail-relay, observability stack.
+#
+# Host Nginx requirement:
+#   Apply nginx/auth.ewapp.com.ar.profile-c.conf.example so Host Nginx forwards 100% of traffic
+#   via grpc_pass grpc://127.0.0.1:${PROXY_HTTP_PUBLISHED_PORT:-8080} (and aliases /ui/v2/login/healthy
+#   -> /debug/ready so external health checks stay green).
+#
+# Existing database note:
+#   On already-initialized databases, disable the instance-level Login V2 flag when switching to Profile C
+#   (pass --token-file <pat> / ZITADEL_PAT to `./scripts/profile.sh switch c`, or toggle Login V2 off in Console).
+
+services:
+  bootstrap-init:
+    profiles: ["disabled"]
+
+  proxy:
+    profiles: ["disabled"]
+
+  mail-relay:
+    profiles: ["disabled"]
+
+  zitadel-login:
+    profiles: ["disabled"]
+
+  zitadel-api:
+    mem_limit: ${ZITADEL_API_MEM_LIMIT:-256m}
+    cpus: ${ZITADEL_API_CPUS:-0.75}
+    ports:
+      - ${PROXY_HTTP_BIND_IP:-${PROXY_BIND_IP:-127.0.0.1}}:${PROXY_HTTP_PUBLISHED_PORT:-8080}:8080
+    environment:
+      GOMEMLIMIT: ${ZITADEL_GOMEMLIMIT:-190MiB}
+      GOGC: ${ZITADEL_GOGC:-40}
+      GOMAXPROCS: ${ZITADEL_GOMAXPROCS:-1}
+      ZITADEL_DATABASE_POSTGRES_MAXOPENCONNS: ${ZITADEL_DB_MAX_OPEN_CONNS:-5}
+      ZITADEL_DATABASE_POSTGRES_MAXIDLECONNS: ${ZITADEL_DB_MAX_IDLE_CONNS:-1}
+      # Avoid writing PAT to uninitialized root-owned volume when bootstrap-init is disabled on fresh boot
+      ZITADEL_FIRSTINSTANCE_LOGINCLIENTPATPATH: /tmp/login-client.pat
+      # Use ZITADEL v4 built-in Login V1 UI (/ui/login) inside zitadel-api
+      ZITADEL_DEFAULTINSTANCE_FEATURES_LOGINV2_REQUIRED: "false"
+      ZITADEL_DEFAULTINSTANCE_FEATURES_LOGINV2_BASEURI: ""
+      ZITADEL_OIDC_DEFAULTLOGINURLV2: ""
+      ZITADEL_OIDC_DEFAULTLOGOUTURLV2: ""
+      ZITADEL_SAML_DEFAULTLOGINURLV2: ""
+      # Outbound mail disabled at zero moment unless DIRECT_SMTP_HOST is explicitly set
+      ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_SMTP_HOST: "${DIRECT_SMTP_HOST:-}"
+      ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_TLS: "${DIRECT_SMTP_TLS:-true}"
+      ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_SMTP_USER: "${DIRECT_SMTP_USER:-}"
+      ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_SMTP_PASSWORD: "${DIRECT_SMTP_PASSWORD:-}"
+
+  postgres:
+    mem_limit: ${POSTGRES_MEM_LIMIT:-144m}
+    cpus: ${POSTGRES_CPUS:-0.75}

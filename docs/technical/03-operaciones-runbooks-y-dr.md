@@ -14,6 +14,7 @@ Resumen de **todas las features operativas del proyecto** sobre las que un admin
 | Feature / Capacidad | Dónde se Configura | Activación / Intervención | Verificación | Runbook |
 | :--- | :--- | :--- | :--- | :---: |
 | **Despliegue & Bootstrap Admin** | `.env`, `docker-compose.yml` | `ZITADEL_FIRSTINSTANCE_PASSWORD_CHANGE_REQUIRED=true`, `docker compose up -d --wait` | `./scripts/doctor.sh` + `./scripts/smoke-test.sh` | [RB-01](#rb-01-despliegue-inicial-greenfield--preflight) |
+| **Perfiles de Memoria (`a`/`b`/`c`/`baseline`)** | `.env` (`RESOURCE_PROFILE`), `docker-compose.profile-*.yml`, `nginx/*.example` | `./scripts/profile.sh list` / `sudo ./scripts/profile.sh switch <a\|b\|c\|baseline>` | `./scripts/profile.sh status` (`IN_SYNC` + RSS real) | [RB-13](#rb-13-inspección-y-conmutación-de-perfiles-de-memoria-a--b--c--baseline) |
 | **Masterkey como Docker Secret** | `docker-compose.secrets.yml`, `secrets/zitadel_masterkey` | `chown 1000:1000`, `chmod 400`, `COMPOSE_FILE=...:docker-compose.secrets.yml` | `./scripts/doctor.sh` (valida largo 32 y UID `1000`) | [RB-01](#rb-01-despliegue-inicial-greenfield--preflight) |
 | **Actualizaciones de ZITADEL y Rollback** | `.env` (`ZITADEL_VERSION`, `GITHUB_TOKEN`, `AUTO_ROLLBACK_ON_FAILURE`) | `./scripts/update.sh --check` / `--dry-run` / `sudo ./scripts/update.sh --version vX.Y.Z` | `./scripts/smoke-test.sh` + `docker compose ps` | [RB-02](#rb-02-actualización-segura-de-zitadel-y-manejo-de-rollback) |
 | **Backups Cifrados (`age`) y Offsite (`rclone`)** | `.env` (`BACKUP_AGE_RECIPIENT`, `BACKUP_ENCRYPTION_REQUIRED`, `BACKUP_RCLONE_REMOTE`) | `sudo ./scripts/backup.sh --tag manual` + configurar remoto `rclone` | `cat *.meta` + `rclone ls "$BACKUP_RCLONE_REMOTE"` | [RB-03](#rb-03-backup-ad-hoc-cifrado-age-y-sincronización-offsite-rclone) |
@@ -23,6 +24,7 @@ Resumen de **todas las features operativas del proyecto** sobre las que un admin
 | **Observabilidad, Alertmanager y Blackbox** | `docker-compose.observability.yml`, `observability/*.yml`, `.env` | Perfil `--profile observability` (+ `--profile tracing`), editar webhook en `alertmanager.yml` | API Prometheus `/api/v1/targets` (6/6 `up`) + prueba alerta | [RB-09](#rb-09-observabilidad-webhooks-de-alertmanager-y-verificación-de-targets) |
 | **Roles PostgreSQL (`zitadel` y `zitadel_exporter`)** | `.env`, `scripts/setup-db-exporter-role.sh` | `sudo ./scripts/setup-db-exporter-role.sh` / `ALTER ROLE` para rotación | Target `postgres -> up` + `zitadel-api` `healthy` | [RB-10](#rb-10-rotación-de-credenciales-postgresql-zitadel-y-zitadel_exporter) |
 | **Proxy TLS (Host Nginx o Proxy Externo)** | `nginx/auth.ewapp.com.ar.conf.example`, `traefik/dynamic.yml`, `.env` | Ajustar `PROXY_HTTP_BIND_IP`, `PROXY_HTTP_PUBLISHED_PORT`, `TRAEFIK_TRUSTED_IPS` y vhost Nginx | `./scripts/smoke-test.sh --external-only` (`/debug/metrics` → `403`/`404`) | [RB-11](#rb-11-operación-detrás-de-host-nginx-local-o-proxy-tls-externo) |
+| **Envío de Correo y Selector de Provider (`mail-relay`)** | `.env` (`MAIL_PROVIDER`, `BREVO_*`, `SMTP_*`), `mail-relay/` | Elegir `brevo` \| `brevo-smtp` \| `smtp` \| `log` y ejecutar `docker compose up -d mail-relay` | `./scripts/doctor.sh` + `./scripts/test-mail.sh <email>` | [RB-12](#rb-12-gestión-y-cambio-de-provider-de-email-brevo-smtp-log) |
 | **Gobierno Multi-Tenant y Licencias (IaC)** | `terraform/*.tf`, `terraform/terraform.tfvars` | `terraform plan` / `apply` (`licensed_orgs`, `zitadel_project_grant`, `zitadel_login_policy`) | `terraform output` + prueba login con/sin grant | [RB-08](#rb-08-gestión-de-cambios-de-iam-con-terraform) |
 | **Respuesta a Incidentes y Kill Switch** | Consola ZITADEL / API v2 / volumen `zitadel-bootstrap` | Revocar sesiones, desactivar `Project Grant`, rotar `login-client.pat` | Verificación `401`/`403` y auditoría en `eventstore.events2` | [RB-06](#rb-06-respuesta-ante-incidentes-de-seguridad) |
 
@@ -38,7 +40,10 @@ Todos los scripts cargan `scripts/_common.sh`, que provee:
 
 | Script | Flags Principales | Requiere `sudo` | Adquiere `.ops.lock` | Función Principal |
 | :--- | :--- | :---: | :---: | :--- |
-| `scripts/doctor.sh` | `[--skip-smtp] [--skip-docker]` | Opcional | No | Diagnóstico preflight de solo lectura: permisos `.env` (`600`/`400`), coherencia de dominio, masterkey de 32 chars (con resolución de rutas relativas), admin bootstrap, vigencia PAT, rol exporter, SMTP TCP, `traefik/dynamic.yml`, bloqueo de offsite sin `age`, `docker compose config` y herramientas CLI. |
+| `scripts/profile.sh` | `[status [--short\|--json] \| list \| switch <a\|b\|c\|baseline> [--dry-run] [--no-apply] [--yes] [--token-file <pat>]]` | Solo en `switch` live | Solo en `switch` | Muestra qué perfil de recursos está configurado en `.env` vs corriendo en Docker (RSS en vivo, techo `mem_limit` y alerta de `DRIFT`) y conmuta perfiles en producción reconciliando contenedores y feature `loginV2`. |
+| `scripts/doctor.sh` | `[--skip-mail\|--skip-smtp] [--skip-docker]` | Opcional | No | Diagnóstico preflight de solo lectura: perfil activo y sincronía con Docker, permisos `.env` (`600`/`400`), coherencia de dominio, masterkey de 32 chars (con resolución de rutas relativas), admin bootstrap, vigencia PAT, rol exporter, `MAIL_PROVIDER` + conectividad upstream, `traefik/dynamic.yml`, bloqueo de offsite sin `age`, `docker compose config` y herramientas CLI. |
+| `scripts/test-mail.sh` | `[--status] [--subject TEXT] <email>` | Opcional | No | Consulta `/healthz` del sidecar `mail-relay` y envía un correo de prueba extremo a extremo usando el `MAIL_PROVIDER` activo en `.env`. |
+| `scripts/configure-zitadel-mail.sh` | `[--token-file PATH] [--test EMAIL] [--external]` | No | No | Vincula idempotentemente una instancia **ya inicializada** de ZITADEL al sidecar `mail-relay:2525` vía Admin API v1 y activa el provider SMTP. |
 | `scripts/smoke-test.sh` | `[--internal-only \| --external-only] [--cert-warn-days N]` | No | No | Pruebas sintéticas: `/debug/ready` (`200`), Login V2 health (`200`), Login V2 UI (`200/30x`), bloqueo `/debug/metrics` (`404` interno / `403\|404` externo), validación JSON de OIDC Discovery, llaves activas en JWKS (`/oauth/v2/keys`) y vencimiento del certificado TLS. |
 | `scripts/setup-db-exporter-role.sh` | *(sin flags)* | Sí | Sí | Aprovisiona idempotentemente `POSTGRES_EXPORTER_USER` con privilegio mínimo `pg_monitor` (`NOSUPERUSER`, `CONNECTION LIMIT 5`) sin exponer contraseñas en CLI. |
 | `scripts/backup.sh` | `[--tag daily\|pre-update\|manual]` | Sí (Docker/dir) | Sí | `pg_dump -F c` verificado con `pg_restore --list`, cifrado opcional `age`, generación de `.meta` con `sha256` y `dump_sha256`, retención escalonada (`7d`/`min 5` daily-manual, `30d`/`min 3` pre-update) y sync opcional `rclone`. |
@@ -92,6 +97,7 @@ docker compose -f docker-compose.yml -f docker-compose.observability.yml --profi
 | `blackbox-login` | `blackbox-exporter:9115` → `zitadel-login:3000` | `/probe` (`/ui/v2/login/healthy`) | Disponibilidad y latencia del frontend Login V2 (`probe_success`). |
 | `traefik` | `proxy:8082` | `/metrics` | RPS por router/servicio, códigos HTTP `2xx/4xx/5xx`, duración de requests. |
 | `postgres` | `postgres-exporter:9187` | `/metrics` | `pg_up`, conexiones activas vs `max_connections`, cache hit ratio, checkpoints, bloat/dead tuples. |
+| `mail-relay` | `mail-relay:8025` | `/metrics` | `ewapp_mail_relay_up`, provider activo, `ewapp_mail_relay_messages_total` (`sent`/`temp_error`/`perm_error`), latencia y fallos AUTH. |
 | `alertmanager` | `alertmanager:9093` | `/metrics` | Estado de entrega de alertas, silenciamientos y notificaciones fallidas. |
 | `prometheus` | `localhost:9090` | `/metrics` | Salud del propio scraper y TSDB. |
 
@@ -106,6 +112,8 @@ docker compose -f docker-compose.yml -f docker-compose.observability.yml --profi
 | **`PostgresExporterDown`** | `up{job="postgres"} == 0` | `2m` | **WARNING** | Revisar credenciales de `POSTGRES_EXPORTER_USER` (`setup-db-exporter-role.sh`) y estado del contenedor `postgres-exporter`. |
 | **`PostgresHighConnections`** | `sum(pg_stat_activity_count) / max(pg_settings_max_connections) > 0.8` | `5m` | **WARNING** | Inspeccionar `pg_stat_activity`, consultas bloqueadas (`pg_locks`), ajustar `ZITADEL_DB_MAX_OPEN_CONNS` / `POSTGRES_MAX_CONNECTIONS` o introducir PgBouncer. |
 | **`TraefikHigh5xxErrorRate`** | Tasa `5xx / total > 5%` | `5m` | **WARNING** | Correlacionar logs de `proxy`, `zitadel-api` y `zitadel-login`; verificar conectividad PAT o saturación de CPU/DB. |
+| **`MailRelayDown`** | `up{job="mail-relay"} == 0` | `1m` | **CRITICAL** | Revisar contenedor `mail-relay` (`docker compose logs mail-relay`) y validez de `MAIL_PROVIDER` en `.env`. |
+| **`MailRelayDeliveryFailures`** | `increase(ewapp_mail_relay_messages_total{status=~"temp_error\|perm_error"}[10m]) > 0` | `2m` | **WARNING** | Revisar logs de `mail-relay`, vigencia de `BREVO_API_KEY`/credenciales SMTP, cuota Brevo y verificación del dominio remitente. |
 
 > [!IMPORTANT]
 > **Configuración de Alertmanager en Producción:** `observability/prometheus.yml` despacha automáticamente estas 7 alertas a `alertmanager:9093` (`127.0.0.1:9093`). Antes de operar en producción, reemplaza las URLs placeholder en `observability/alertmanager.yml` por tu receptor real (Slack, PagerDuty, Opsgenie o puente webhook) sin versionar secretos en Git.
@@ -122,7 +130,7 @@ docker compose -f docker-compose.yml -f docker-compose.observability.yml --profi
 
 ---
 
-## 5. Runbooks Operacionales (RB-01 a RB-11)
+## 5. Runbooks Operacionales (RB-01 a RB-12)
 
 ### RB-01: Despliegue Inicial Greenfield & Preflight
 
@@ -396,4 +404,64 @@ El stack soporta dos topologías de terminación TLS sin modificar `traefik/dyna
 # Verificar cabeceras públicas (sin duplicados) y bloqueo /debug/metrics desde el exterior
 curl -sSI https://auth.ewapp.com.ar/ui/v2/login/healthy
 ./scripts/smoke-test.sh --external-only
+```
+
+---
+
+### RB-12: Gestión y Cambio de Provider de Email (`brevo`, `brevo-smtp`, `smtp`, `log`)
+
+`zitadel-api` entrega siempre los correos por SMTP interno a `mail-relay:2525` (sin puertos públicos). El contenedor `mail-relay` resuelve el envío saliente según `MAIL_PROVIDER` en `.env`:
+
+| `MAIL_PROVIDER` | Mecanismo | Variables Requeridas en `.env` | Caso de Uso |
+| :--- | :--- | :--- | :--- |
+| **`brevo`** *(default)* | Brevo Transactional Email REST API v3 (`HTTPS :443`) | `BREVO_API_KEY`, `MAIL_SENDER_ADDRESS` | Producción recomendada (evita bloqueos de puertos SMTP `25`/`587`, soporta `BREVO_TAGS` y `BREVO_SANDBOX=true`). |
+| **`brevo-smtp`** | Brevo SMTP Relay (`smtp-relay.brevo.com:587`, STARTTLS) | `BREVO_SMTP_USER`, `BREVO_SMTP_PASSWORD`, `MAIL_SENDER_ADDRESS` | Alternativa Brevo vía protocolo SMTP clásico. |
+| **`smtp`** | SMTP genérico (Gmail, SES, Mailgun, Resend, Mailpit) | `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS`, `SMTP_SSL_MODE` | Cualquier proveedor SMTP externo o servidor local de pruebas. |
+| **`log`** | Solo logs en `stdout` (sin envío externo) | *(opcional)* `MAIL_LOG_BODY=false` | Desarrollo local, pruebas offline o staging sin salida de correo. |
+
+#### A. Cambiar de provider en caliente (sin tocar la base de ZITADEL)
+
+```bash
+# 1. Editar .env eligiendo MAIL_PROVIDER (brevo | brevo-smtp | smtp | log) y sus credenciales
+# 2. Validar configuración y conectividad upstream
+./scripts/doctor.sh
+
+# 3. Recrear únicamente mail-relay para aplicar el nuevo provider
+docker compose up -d --force-recreate --wait mail-relay
+
+# 4. Verificar estado y enviar un correo de prueba extremo a extremo
+./scripts/test-mail.sh --status
+./scripts/test-mail.sh tu-correo@ewapp.com.ar
+```
+
+#### B. Migración única para instancias de ZITADEL ya inicializadas (anteriores a `mail-relay`)
+
+Las bases nuevas se configuran automáticamente vía `ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_*`. Si tu base PostgreSQL ya existía antes de incorporar `mail-relay`, apuntá ZITADEL a `mail-relay:2525` **una sola vez** con cualquiera de estas tres opciones:
+
+1. **Vía Script Admin API (recomendado):**
+   ```bash
+   ZITADEL_PAT="<pat-iam-owner>" ./scripts/configure-zitadel-mail.sh --test tu-correo@ewapp.com.ar
+   ```
+2. **Vía Terraform:** establecer `manage_email_provider = true` en `terraform/terraform.tfvars` y ejecutar `terraform apply`.
+3. **Vía Consola ZITADEL (`IAM_OWNER`):** *Default Settings → Notifications / Email Provider → Generic SMTP*:
+   - **Host:** `mail-relay:2525` · **TLS:** `false` · **Auth:** `None` (o usuario/clave si configuraste `MAIL_RELAY_AUTH_USER`/`PASSWORD`) · **Sender Address:** `auth@ewapp.com.ar` → Guardar y **Activar**.
+
+---
+
+### RB-13: Inspección y Conmutación de Perfiles de Memoria (`a` / `b` / `c` / `baseline`)
+
+> **Guía completa e infografías visuales:** consulta [05-perfiles-memoria-y-optimizacion-recursos.md](./05-perfiles-memoria-y-optimizacion-recursos.md) para las 4 láminas comparativas (*Wins vs. Losses*) y el detalle de cada parámetro de tuning.
+
+```bash
+# 1. Ver de forma inmediata qué perfil está corriendo, estado de sincronía (.env vs Docker) y RAM real por contenedor
+./scripts/profile.sh
+./scripts/profile.sh --short
+./scripts/profile.sh --json
+
+# 2. Listar los 4 perfiles disponibles (a [764 MB default], b [652 MB], c [400 MB], baseline [3,776 MB])
+./scripts/profile.sh list
+
+# 3. Previsualizar y aplicar un cambio de perfil en producción (ej. activar Perfil A por defecto)
+./scripts/profile.sh switch a --dry-run
+sudo ./scripts/profile.sh switch a --yes
 ```

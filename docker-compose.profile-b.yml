@@ -1,0 +1,31 @@
+# Profile B — Lean 3-Container Stack overlay (652 MB ceiling, ~280–370 MB real RSS).
+# Active containers (3): postgres + zitadel-api + zitadel-login (+ one-shot bootstrap-init).
+# Disabled containers:   proxy (Traefik), mail-relay, observability stack.
+#
+# Host Nginx requirement:
+#   Apply nginx/auth.ewapp.com.ar.profile-b.conf.example so Host Nginx routes:
+#     - / and /ui/v2/login* -> http://127.0.0.1:${LOGIN_HTTP_PUBLISHED_PORT:-3000}
+#     - all other paths     -> grpc_pass grpc://127.0.0.1:${PROXY_HTTP_PUBLISHED_PORT:-8080} (h2c)
+#
+# Switch cleanly via: ./scripts/profile.sh switch b
+
+services:
+  proxy:
+    profiles: ["disabled"]
+
+  mail-relay:
+    profiles: ["disabled"]
+
+  zitadel-api:
+    ports:
+      - ${PROXY_HTTP_BIND_IP:-${PROXY_BIND_IP:-127.0.0.1}}:${PROXY_HTTP_PUBLISHED_PORT:-8080}:8080
+    environment:
+      # Clear internal mail-relay host unless an explicit direct upstream SMTP host is configured
+      ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_SMTP_HOST: "${DIRECT_SMTP_HOST:-}"
+      ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_TLS: "${DIRECT_SMTP_TLS:-true}"
+      ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_SMTP_USER: "${DIRECT_SMTP_USER:-}"
+      ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_SMTP_PASSWORD: "${DIRECT_SMTP_PASSWORD:-}"
+
+  zitadel-login:
+    ports:
+      - ${PROXY_HTTP_BIND_IP:-${PROXY_BIND_IP:-127.0.0.1}}:${LOGIN_HTTP_PUBLISHED_PORT:-3000}:3000

@@ -19,11 +19,14 @@ require_docker_access
 acquire_lock
 rotate_ops_logs
 
-log "INFO" "Starting periodic maintenance..."
+ACTIVE_PROF="$(active_profile)"
+log "INFO" "Starting periodic maintenance (profile=${ACTIVE_PROF})..."
 
-# 1. Verify all services are healthy
-for svc in postgres zitadel-api zitadel-login proxy; do
-  wait_for_service_healthy "${svc}" 30 || die "Health check failed for service '${svc}' during maintenance."
+# 1. Verify all expected services for the active profile are healthy
+EXPECTED_SVCS=()
+read -r -a EXPECTED_SVCS <<< "$(profile_expected_services "${ACTIVE_PROF}")"
+for svc in "${EXPECTED_SVCS[@]}"; do
+  wait_for_service_healthy "${svc}" 60 || die "Health check failed for service '${svc}' (profile=${ACTIVE_PROF}) during maintenance."
 done
 
 # 2. Internal end-to-end smoke test

@@ -1,14 +1,33 @@
-# Optional observability overlay for eWapp Identity Platform.
+# Optional observability overlay for eWapp Identity Platform (active in Profile 'baseline').
 # Exposes Prometheus (127.0.0.1:9090) and Alertmanager (127.0.0.1:9093) locally only,
 # and scrapes internal metrics from zitadel-api (/debug/metrics), Traefik (:8082/metrics),
 # PostgreSQL (least-privilege pg_monitor role), and zitadel-login via blackbox-exporter.
 #
 # Usage:
+#   ./scripts/profile.sh switch baseline
+#   # Or manually:
 #   docker compose -f docker-compose.yml -f docker-compose.observability.yml --profile observability up -d
-#   # With OTel trace collector too:
-#   docker compose -f docker-compose.yml -f docker-compose.observability.yml --profile observability --profile tracing up -d
+
+x-obs-labels: &obs-labels
+  com.ewapp.resource.profile: "${RESOURCE_PROFILE:-baseline}"
 
 services:
+  proxy:
+    command:
+      - --providers.file.filename=/etc/traefik/dynamic.yml
+      - --providers.file.watch=${TRAEFIK_FILE_WATCH:-true}
+      - --entrypoints.web.address=:8080
+      - --entrypoints.web.forwardedHeaders.trustedIPs=${TRAEFIK_TRUSTED_IPS:-${PROXY_TRUSTED_IPS:-127.0.0.1/32,172.16.0.0/12}}
+      - --entrypoints.metrics.address=:8082
+      - --metrics.prometheus=true
+      - --metrics.prometheus.entryPoint=metrics
+      - --api.dashboard=${TRAEFIK_DASHBOARD_ENABLED:-false}
+      - --api.insecure=false
+      - --ping=true
+      - --ping.entrypoint=web
+      - --log.level=${TRAEFIK_LOG_LEVEL:-INFO}
+      - --accesslog=${TRAEFIK_ACCESSLOG_ENABLED:-true}
+
   zitadel-api:
     environment:
       # Override base .env ("none") whenever the observability overlay is loaded
@@ -18,6 +37,7 @@ services:
     image: ${POSTGRES_EXPORTER_IMAGE:-prometheuscommunity/postgres-exporter:v0.16.0}
     profiles: ["observability"]
     restart: unless-stopped
+    labels: *obs-labels
     read_only: true
     security_opt:
       - no-new-privileges:true
@@ -41,6 +61,7 @@ services:
     image: ${BLACKBOX_EXPORTER_IMAGE:-prom/blackbox-exporter:v0.25.0}
     profiles: ["observability"]
     restart: unless-stopped
+    labels: *obs-labels
     read_only: true
     security_opt:
       - no-new-privileges:true
@@ -60,6 +81,7 @@ services:
     image: ${ALERTMANAGER_IMAGE:-prom/alertmanager:v0.28.1}
     profiles: ["observability"]
     restart: unless-stopped
+    labels: *obs-labels
     read_only: true
     security_opt:
       - no-new-privileges:true
@@ -83,6 +105,7 @@ services:
     image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.2.1}
     profiles: ["observability"]
     restart: unless-stopped
+    labels: *obs-labels
     read_only: true
     security_opt:
       - no-new-privileges:true
@@ -108,6 +131,7 @@ services:
       - proxy
       - zitadel-api
       - zitadel-login
+      - mail-relay
       - postgres-exporter
       - blackbox-exporter
       - alertmanager
@@ -116,6 +140,7 @@ services:
     image: ${OTEL_COLLECTOR_IMAGE:-otel/opentelemetry-collector-contrib:0.120.0}
     profiles: ["tracing"]
     restart: unless-stopped
+    labels: *obs-labels
     read_only: true
     security_opt:
       - no-new-privileges:true

@@ -104,3 +104,19 @@ resource "zitadel_project_grant" "licensed" {
     zitadel_project_role.user,
   ]
 }
+
+# Optional instance-level email provider wired to the internal mail-relay sidecar.
+# Upstream delivery provider (brevo / brevo-smtp / smtp / log) is controlled via MAIL_PROVIDER in .env.
+resource "zitadel_email_provider_smtp" "mail_relay" {
+  count = var.manage_email_provider ? 1 : 0
+
+  host             = var.mail_relay_host
+  sender_address   = var.mail_sender_address
+  sender_name      = var.mail_sender_name
+  reply_to_address = var.mail_reply_to_address
+  tls              = var.mail_relay_tls
+  user             = var.mail_relay_user
+  password         = var.mail_relay_password
+  description      = "eWapp Internal Mail Relay"
+  set_active       = true
+}

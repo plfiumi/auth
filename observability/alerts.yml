@@ -68,3 +68,21 @@ groups:
         annotations:
           summary: "Traefik 5xx error rate above 5%"
           description: "More than 5% of requests routed through Traefik returned 5xx over the last 5 minutes."
+
+      - alert: MailRelayDown
+        expr: up{job="mail-relay"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Internal mail-relay service is down"
+          description: "Prometheus cannot scrape mail-relay:8025/metrics for >1 minute; transactional auth emails (verification, password reset, MFA) cannot be delivered."
+
+      - alert: MailRelayDeliveryFailures
+        expr: sum(increase(ewapp_mail_relay_messages_total{status=~"temp_error|perm_error"}[10m])) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Mail relay upstream delivery failures detected"
+          description: "mail-relay recorded upstream email delivery failures over the last 10 minutes. Inspect mail-relay logs and active MAIL_PROVIDER credentials."

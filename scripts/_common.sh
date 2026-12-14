@@ -6,6 +6,7 @@ set -euo pipefail
 SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPTS_DIR}/.." && pwd)"
 ENV_FILE="${PROJECT_DIR}/.env"
+# shellcheck disable=SC2034
 COMPOSE_FILE_DEFAULT="${PROJECT_DIR}/docker-compose.yml"
 
 if [[ ! -f "${ENV_FILE}" ]]; then
@@ -34,6 +35,8 @@ load_env_file() {
 
 load_env_file
 
+# shellcheck disable=SC2034
+RESOURCE_PROFILE="${RESOURCE_PROFILE:-a}"
 # shellcheck disable=SC2034
 BACKUP_DIR="${BACKUP_DIR:-/opt/ewapp-identity/backups}"
 # shellcheck disable=SC2034
@@ -68,6 +71,8 @@ ALERT_WEBHOOK_URL="${ALERT_WEBHOOK_URL:-}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 # shellcheck disable=SC2034
 SMOKE_TEST_TIMEOUT="${SMOKE_TEST_TIMEOUT:-15}"
+# shellcheck disable=SC2034
+DRILL_POSTGRES_MEM_LIMIT="${DRILL_POSTGRES_MEM_LIMIT:-96m}"
 
 # Ensure log directory is writable; fall back to project-local ./logs if not running as root.
 if ! mkdir -p "${OPS_LOG_DIR}" 2>/dev/null || [[ ! -w "${OPS_LOG_DIR}" ]]; then
@@ -91,22 +96,225 @@ die() {
   exit 1
 }
 
+normalize_profile_name() {
+  local raw="${1:-a}"
+  raw="${raw,,}"
+  case "${raw}" in
+    a|profile-a|tuned|tuned-core)
+      printf 'a\n'
+      ;;
+    b|profile-b|lean|lean-stack)
+      printf 'b\n'
+      ;;
+    c|profile-c|zero|zero-moment|minimal|ultra-minimal)
+      printf 'c\n'
+      ;;
+    baseline|full|current|d|profile-d|enterprise)
+      printf 'baseline\n'
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+active_profile() {
+  local normalized
+  if normalized="$(normalize_profile_name "${RESOURCE_PROFILE:-a}" 2>/dev/null)"; then
+    printf '%s\n' "${normalized}"
+  else
+    printf 'a\n'
+  fi
+}
+
+profile_title() {
+  case "${1:-a}" in
+    a)        printf 'Profile A — Tuned Core (Balanced Low-RAM, 5 containers)\n' ;;
+    b)        printf 'Profile B — Lean Stack (No Traefik/Mail Sidecars, 3 containers)\n' ;;
+    c)        printf 'Profile C — Zero-Moment Ultra-Minimal (Built-in Login V1, 2 containers)\n' ;;
+    baseline) printf 'Profile Baseline — Full Enterprise + Observability (9 containers)\n' ;;
+    *)        printf 'Unknown Profile (%s)\n' "${1:-unknown}" ;;
+  esac
+}
+
+profile_ceiling_mb() {
+  case "${1:-a}" in
+    a)        printf '764\n' ;;
+    b)        printf '652\n' ;;
+    c)        printf '400\n' ;;
+    baseline) printf '3776\n' ;;
+    *)        printf '0\n' ;;
+  esac
+}
+
+profile_rss_range() {
+  case "${1:-a}" in
+    a)        printf '~360–470 MB\n' ;;
+    b)        printf '~280–370 MB\n' ;;
+    c)        printf '~185–250 MB\n' ;;
+    baseline) printf '~1,050–1,650 MB\n' ;;
+    *)        printf 'unknown\n' ;;
+  esac
+}
+
+profile_expected_services() {
+  case "${1:-a}" in
+    a)
+      printf 'postgres mail-relay zitadel-api zitadel-login proxy\n'
+      ;;
+    b)
+      printf 'postgres zitadel-api zitadel-login\n'
+      ;;
+    c)
+      printf 'postgres zitadel-api\n'
+      ;;
+    baseline)
+      printf 'postgres mail-relay zitadel-api zitadel-login proxy postgres-exporter blackbox-exporter alertmanager prometheus\n'
+      ;;
+    *)
+      printf 'postgres mail-relay zitadel-api zitadel-login proxy\n'
+      ;;
+  esac
+}
+
+profile_has_service() {
+  local prof="$1"
+  local needle="$2"
+  local -a svcs=()
+  local svc
+  read -r -a svcs <<< "$(profile_expected_services "${prof}")"
+  for svc in "${svcs[@]}"; do
+    if [[ "${svc}" == "${needle}" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+profile_default_compose_files() {
+  local prof="$1"
+  local use_secrets="${2:-auto}"
+  local files="docker-compose.yml"
+
+  case "${prof}" in
+    b)        files="${files}:docker-compose.profile-b.yml" ;;
+    c)        files="${files}:docker-compose.profile-c.yml" ;;
+    baseline) files="${files}:docker-compose.observability.yml" ;;
+  esac
+
+  local include_secrets=false
+  if [[ "${use_secrets}" == "true" ]]; then
+    include_secrets=true
+  elif [[ "${use_secrets}" == "auto" ]]; then
+    if [[ ":${COMPOSE_FILE:-}:" == *":docker-compose.secrets.yml:"* ]]; then
+      include_secrets=true
+    elif [[ -n "${ZITADEL_MASTERKEY_HOST_FILE:-}" ]]; then
+      local mk_path
+      mk_path="$(resolve_project_path "${ZITADEL_MASTERKEY_HOST_FILE}")"
+      [[ -f "${mk_path}" ]] && include_secrets=true
+    fi
+  fi
+
+  if [[ "${include_secrets}" == "true" ]]; then
+    files="${files}:docker-compose.secrets.yml"
+  fi
+  printf '%s\n' "${files}"
+}
+
+detect_running_profile() {
+  # Inspects live running containers of project 'zitadel'.
+  # Prints: stopped | a | b | c | baseline | custom
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    printf 'unavailable\n'
+    return 0
+  fi
+
+  local -a running_svcs=()
+  mapfile -t running_svcs < <(
+    docker ps \
+      --filter "label=com.docker.compose.project=zitadel" \
+      --format '{{.Label "com.docker.compose.service"}}' 2>/dev/null | sort -u
+  )
+
+  if (( ${#running_svcs[@]} == 0 )); then
+    printf 'stopped\n'
+    return 0
+  fi
+
+  local api_cid label_val norm_label
+  api_cid="$(
+    docker ps -q \
+      --filter "label=com.docker.compose.project=zitadel" \
+      --filter "label=com.docker.compose.service=zitadel-api" 2>/dev/null | head -n1
+  )"
+
+  local has_obs=false has_proxy=false has_mail=false has_login=false svc
+  for svc in "${running_svcs[@]}"; do
+    case "${svc}" in
+      prometheus|alertmanager|postgres-exporter|blackbox-exporter) has_obs=true ;;
+      proxy)         has_proxy=true ;;
+      mail-relay)    has_mail=true ;;
+      zitadel-login) has_login=true ;;
+    esac
+  done
+
+  if [[ -n "${api_cid}" ]]; then
+    label_val="$(docker inspect -f '{{index .Config.Labels "com.ewapp.resource.profile"}}' "${api_cid}" 2>/dev/null || true)"
+    if [[ -n "${label_val}" ]] && norm_label="$(normalize_profile_name "${label_val}" 2>/dev/null)"; then
+      # Cross-check topology so manual extra containers still flag accurately
+      if [[ "${norm_label}" == "a" && "${has_obs}" == "true" ]]; then
+        printf 'custom\n'
+        return 0
+      fi
+      printf '%s\n' "${norm_label}"
+      return 0
+    fi
+  fi
+
+  # Fallback inference for pre-label legacy containers
+  if [[ "${has_obs}" == "true" ]]; then
+    printf 'baseline\n'
+  elif [[ "${has_proxy}" == "true" || "${has_mail}" == "true" ]]; then
+    if [[ -n "${api_cid}" ]]; then
+      local mem_bytes
+      mem_bytes="$(docker inspect -f '{{.HostConfig.Memory}}' "${api_cid}" 2>/dev/null || echo 0)"
+      if [[ "${mem_bytes}" =~ ^[0-9]+$ ]] && (( mem_bytes >= 800000000 )); then
+        printf 'baseline\n'
+        return 0
+      fi
+    fi
+    printf 'a\n'
+  elif [[ "${has_login}" == "true" ]]; then
+    printf 'b\n'
+  else
+    printf 'c\n'
+  fi
+}
+
 dc() {
   local -a compose_args=(--project-directory "${PROJECT_DIR}" --env-file "${ENV_FILE}")
-  if [[ -n "${COMPOSE_FILE:-}" ]]; then
-    local -a files=()
-    local item
-    IFS=':' read -r -a files <<< "${COMPOSE_FILE}"
-    for item in "${files[@]}"; do
-      [[ -z "${item}" ]] && continue
-      if [[ "${item}" != /* ]]; then
-        item="${PROJECT_DIR}/${item}"
-      fi
-      compose_args+=(-f "${item}")
-    done
-  else
-    compose_args+=(-f "${COMPOSE_FILE_DEFAULT}")
+  local effective_files="${COMPOSE_FILE:-}"
+  if [[ -z "${effective_files}" ]]; then
+    effective_files="$(profile_default_compose_files "$(active_profile)" "auto")"
   fi
+
+  local -a files=()
+  local item
+  IFS=':' read -r -a files <<< "${effective_files}"
+  for item in "${files[@]}"; do
+    [[ -z "${item}" ]] && continue
+    if [[ "${item}" != /* ]]; then
+      item="${PROJECT_DIR}/${item}"
+    fi
+    compose_args+=(-f "${item}")
+  done
+
+  local prof
+  prof="$(active_profile)"
+  if [[ "${prof}" == "baseline" && ":${effective_files}:" == *":docker-compose.observability.yml:"* && -z "${COMPOSE_PROFILES:-}" ]]; then
+    compose_args+=(--profile observability)
+  fi
+
   docker compose "${compose_args[@]}" "$@"
 }
 

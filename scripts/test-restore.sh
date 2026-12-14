@@ -94,15 +94,18 @@ DRILL_DB="${POSTGRES_DB:-zitadel}"
 DRILL_USER="postgres"
 DRILL_PASS="drill_ephemeral_pass_$$"
 
-log "INFO" "Launching isolated ephemeral PostgreSQL container (${POSTGRES_IMAGE})..."
+log "INFO" "Launching isolated ephemeral PostgreSQL container (${POSTGRES_IMAGE}, mem_limit=${DRILL_POSTGRES_MEM_LIMIT:-96m})..."
 docker run -d --rm \
   --name "${DRILL_CONTAINER}" \
   --network none \
+  --memory "${DRILL_POSTGRES_MEM_LIMIT:-96m}" \
+  --shm-size 32m \
   --security-opt no-new-privileges:true \
   -e "POSTGRES_USER=${DRILL_USER}" \
   -e "POSTGRES_PASSWORD=${DRILL_PASS}" \
   -e "POSTGRES_DB=${DRILL_DB}" \
-  "${POSTGRES_IMAGE}" >/dev/null
+  "${POSTGRES_IMAGE}" \
+  postgres -c shared_buffers=16MB -c work_mem=2MB -c maintenance_work_mem=16MB -c max_connections=10 >/dev/null
 
 ready=false
 for _ in $(seq 1 45); do

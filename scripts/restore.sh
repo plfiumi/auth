@@ -134,8 +134,14 @@ if [[ "${AUTO_CONFIRM}" != "true" ]]; then
   fi
 fi
 
-log "INFO" "Stopping zitadel-login and zitadel-api..."
-dc stop zitadel-login zitadel-api
+ACTIVE_PROF="$(active_profile)"
+if profile_has_service "${ACTIVE_PROF}" "zitadel-login"; then
+  log "INFO" "Stopping zitadel-login and zitadel-api..."
+  dc stop zitadel-login zitadel-api
+else
+  log "INFO" "Stopping zitadel-api (profile=${ACTIVE_PROF})..."
+  dc stop zitadel-api
+fi
 
 log "INFO" "Terminating active connections and recreating database '${POSTGRES_DB}'..."
 dc exec -T postgres psql -U "${POSTGRES_ADMIN_USER}" -d postgres -v ON_ERROR_STOP=1 -v dbname="${POSTGRES_DB}" -c \
@@ -147,12 +153,13 @@ dc exec -T postgres createdb -U "${POSTGRES_ADMIN_USER}" "${POSTGRES_DB}"
 log "INFO" "Restoring data from ${BACKUP_FILE}..."
 dc exec -T postgres pg_restore -U "${POSTGRES_ADMIN_USER}" -d "${POSTGRES_DB}" --no-owner --no-privileges --exit-on-error < "${RESTORE_SOURCE}"
 
-log "INFO" "Starting stack..."
-dc up -d --wait
-wait_for_service_healthy postgres 60
-wait_for_service_healthy zitadel-api 180
-wait_for_service_healthy zitadel-login 180
-wait_for_service_healthy proxy 60
+log "INFO" "Starting stack (profile=${ACTIVE_PROF})..."
+dc up -d --remove-orphans --wait
+EXPECTED_SVCS=()
+read -r -a EXPECTED_SVCS <<< "$(profile_expected_services "${ACTIVE_PROF}")"
+for svc in "${EXPECTED_SVCS[@]}"; do
+  wait_for_service_healthy "${svc}" 180
+done
 dc ps --format "table {{.Service}}\t{{.Status}}"
 
 if [[ -x "${SCRIPT_DIR}/smoke-test.sh" ]]; then

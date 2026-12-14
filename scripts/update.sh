@@ -194,7 +194,15 @@ fi
 set_env_var "ZITADEL_VERSION" "${TARGET_VERSION}"
 export ZITADEL_VERSION="${TARGET_VERSION}"
 
-if ! dc pull zitadel-api zitadel-login; then
+ACTIVE_PROF="$(active_profile)"
+PULL_SERVICES=(zitadel-api)
+STOP_SERVICES=(zitadel-api)
+if profile_has_service "${ACTIVE_PROF}" "zitadel-login"; then
+  PULL_SERVICES+=(zitadel-login)
+  STOP_SERVICES=(zitadel-login zitadel-api)
+fi
+
+if ! dc pull "${PULL_SERVICES[@]}"; then
   log "ERROR" "Failed to pull images for ${TARGET_VERSION}; reverting .env to ${CURRENT_VERSION}."
   set_env_var "ZITADEL_VERSION" "${CURRENT_VERSION}"
   die "Image pull failed for ZITADEL ${TARGET_VERSION}."
@@ -220,8 +228,8 @@ rollback_update() {
 }
 
 # 3. Stop app containers, run schema/data setup migrations, then bring stack up
-log "INFO" "Stopping zitadel-login and zitadel-api for database migration..."
-dc stop zitadel-login zitadel-api
+log "INFO" "Stopping ${STOP_SERVICES[*]} for database migration (profile=${ACTIVE_PROF})..."
+dc stop "${STOP_SERVICES[@]}"
 
 log "INFO" "Running ZITADEL setup migrations for ${TARGET_VERSION}..."
 SETUP_ARGS=(setup --masterkeyFromEnv)
@@ -234,16 +242,20 @@ if ! dc run --rm zitadel-api "${SETUP_ARGS[@]}"; then
   exit 1
 fi
 
-log "INFO" "Starting updated ZITADEL services..."
-if ! dc up -d --wait; then
+log "INFO" "Starting updated ZITADEL services (profile=${ACTIVE_PROF})..."
+if ! dc up -d --remove-orphans --wait; then
   rollback_update
   exit 1
 fi
 
-if ! wait_for_service_healthy zitadel-api 180 || ! wait_for_service_healthy zitadel-login 180 || ! wait_for_service_healthy proxy 60; then
-  rollback_update
-  exit 1
-fi
+EXPECTED_SVCS=()
+read -r -a EXPECTED_SVCS <<< "$(profile_expected_services "${ACTIVE_PROF}")"
+for svc in "${EXPECTED_SVCS[@]}"; do
+  if ! wait_for_service_healthy "${svc}" 180; then
+    rollback_update
+    exit 1
+  fi
+done
 
 if [[ -x "${SCRIPT_DIR}/smoke-test.sh" ]]; then
   if ! "${SCRIPT_DIR}/smoke-test.sh" --internal-only; then

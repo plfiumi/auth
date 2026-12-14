@@ -26,11 +26,18 @@ jobs:
       - name: ShellCheck operational scripts
         run: shellcheck -x -S warning scripts/*.sh
 
+      - name: Run mail-relay unit and E2E tests
+        run: PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=mail-relay python3 -m unittest discover -s mail-relay/tests -v
+
       - name: Validate Docker Compose configurations
         run: |
           docker compose --env-file .env.example -f docker-compose.yml config -q
+          docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.profile-b.yml config -q
+          docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.profile-c.yml config -q
           mkdir -p secrets && printf '0123456789abcdef0123456789abcdef' > secrets/zitadel_masterkey
           docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.secrets.yml config -q
+          docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.profile-b.yml -f docker-compose.secrets.yml config -q
+          docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.profile-c.yml -f docker-compose.secrets.yml config -q
           docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.observability.yml --profile observability --profile tracing config -q
           rm -rf secrets
 
@@ -68,10 +75,16 @@ jobs:
           terraform init -backend=false
           terraform validate
 
-      - name: Verify automation dry-run (systemd & cron)
+      - name: Verify automation & resource profile CLI dry-runs
         run: |
           cp .env.example .env
           chmod 600 .env
+          bash scripts/profile.sh list >/dev/null
+          bash scripts/profile.sh status --short
+          bash scripts/profile.sh status --json
+          for p in a b c baseline; do
+            bash scripts/profile.sh switch "${p}" --dry-run >/dev/null
+          done
           bash scripts/install-automation.sh --mode systemd --with-dr-drill --dry-run >/dev/null
           bash scripts/install-automation.sh --mode systemd --with-dr-drill --auto-update --dry-run >/dev/null
           bash scripts/install-automation.sh --mode cron --with-dr-drill --dry-run >/dev/null

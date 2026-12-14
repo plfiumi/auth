@@ -1,0 +1,121 @@
+# Host Nginx reverse proxy template for Profile B — Lean 3-Container Stack (No Traefik container)
+# Routes /ui/v2/login directly over HTTP to zitadel-login (:3000) and all API/OIDC/Console/gRPC traffic
+# directly over h2c (`grpc_pass`) to zitadel-api (:8080, or :8090 if PROXY_HTTP_PUBLISHED_PORT=8090).
+#
+# Activation when switching to Profile B:
+#   sudo cp nginx/auth.ewapp.com.ar.profile-b.conf.example /etc/nginx/sites-available/auth.ewapp.com.ar.conf
+#   # Adjust upstream port 8080 -> 8090 if PROXY_HTTP_PUBLISHED_PORT=8090 in .env
+#   sudo nginx -t && sudo systemctl reload nginx
+
+limit_req_zone $binary_remote_addr zone=ewapp_auth_general:1m rate=30r/s;
+limit_req_zone $binary_remote_addr zone=ewapp_auth_token:1m rate=120r/m;
+limit_req_zone $binary_remote_addr zone=ewapp_auth_sensitive:1m rate=20r/m;
+limit_req_status 429;
+
+upstream ewapp_zitadel_api_h2c {
+    server 127.0.0.1:8080;
+    keepalive 16;
+}
+
+upstream ewapp_zitadel_login_http {
+    server 127.0.0.1:3000;
+    keepalive 8;
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name auth.ewapp.com.ar;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+        default_type "text/plain";
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name auth.ewapp.com.ar;
+
+    ssl_certificate     /etc/letsencrypt/live/auth.ewapp.com.ar/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/auth.ewapp.com.ar/privkey.pem;
+
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;
+    ssl_prefer_server_ciphers off;
+    ssl_session_timeout 1d;
+    ssl_session_cache shared:EWAPP_SSL:2m;
+    ssl_session_tickets off;
+
+    add_header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+
+    client_max_body_size 10m;
+    grpc_buffer_size 128k;
+    proxy_buffer_size 128k;
+    proxy_buffers 4 256k;
+    large_client_header_buffers 4 32k;
+
+    grpc_set_header Host $host;
+    grpc_set_header X-Real-IP $remote_addr;
+    grpc_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    grpc_set_header X-Forwarded-Proto https;
+
+    # Block external access to internal debug/metrics endpoints
+    location ^~ /debug/ {
+        return 403;
+    }
+
+    # Root redirect to Login V2 UI (replaces Traefik zitadel-root-rewrite middleware)
+    location = / {
+        return 302 https://$host/ui/v2/login/;
+    }
+
+    # Login V2 UI container (HTTP/1.1)
+    location ^~ /ui/v2/login {
+        limit_req zone=ewapp_auth_general burst=60 nodelay;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port 443;
+        proxy_pass http://ewapp_zitadel_login_http;
+    }
+
+    # Strip /api prefix alias (replaces Traefik zitadel-strip-api middleware)
+    location ^~ /api/ {
+        limit_req zone=ewapp_auth_general burst=60 nodelay;
+        rewrite ^/api(/.*)$ $1 break;
+        grpc_pass grpc://ewapp_zitadel_api_h2c;
+    }
+
+    # Token endpoint rate limit
+    location = /oauth/v2/token {
+        limit_req zone=ewapp_auth_token burst=60 nodelay;
+        grpc_pass grpc://ewapp_zitadel_api_h2c;
+    }
+
+    # Interactive session brute-force rate limit
+    location ~ ^/(zitadel\.session\.v2\.SessionService/|v2/sessions) {
+        limit_req zone=ewapp_auth_sensitive burst=20 nodelay;
+        grpc_pass grpc://ewapp_zitadel_api_h2c;
+    }
+
+    # All OIDC, SAML, Console, REST & native gRPC routes via h2c
+    location / {
+        limit_req zone=ewapp_auth_general burst=60 nodelay;
+        grpc_pass grpc://ewapp_zitadel_api_h2c;
+    }
+}

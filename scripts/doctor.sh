@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Preflight and configuration diagnostics for eWapp Identity Platform.
 # Safe, read-only checks covering secrets, permissions, compose config, SMTP, and backups.
-# Usage: ./scripts/doctor.sh [--skip-smtp] [--skip-docker]
+# Usage: ./scripts/doctor.sh [--skip-mail|--skip-smtp] [--skip-docker]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -13,7 +13,7 @@ SKIP_DOCKER=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --skip-smtp)
+    --skip-smtp|--skip-mail)
       SKIP_SMTP=true
       shift
       ;;
@@ -22,7 +22,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      echo "Usage: $0 [--skip-smtp] [--skip-docker]"
+      echo "Usage: $0 [--skip-mail|--skip-smtp] [--skip-docker]"
       exit 0
       ;;
     *)
@@ -56,6 +56,15 @@ elif [[ "${ZITADEL_BASE_URL}" != *"${ZITADEL_DOMAIN}"* ]]; then
   fail "ZITADEL_BASE_URL (${ZITADEL_BASE_URL}) does not match ZITADEL_DOMAIN (${ZITADEL_DOMAIN})"
 else
   pass "Domain configuration consistent (${ZITADEL_BASE_URL})"
+fi
+
+# 2b. Resource & memory optimization profile
+ACTIVE_PROF=""
+if ACTIVE_PROF="$(normalize_profile_name "${RESOURCE_PROFILE:-a}" 2>/dev/null)"; then
+  pass "Resource profile configured: ${ACTIVE_PROF} — $(profile_title "${ACTIVE_PROF}") [ceiling: $(profile_ceiling_mb "${ACTIVE_PROF}") MB]"
+else
+  fail "Invalid RESOURCE_PROFILE='${RESOURCE_PROFILE:-}' in .env (valid: a, b, c, baseline)"
+  ACTIVE_PROF="a"
 fi
 
 # 3. Masterkey validation (either env var or secret file, resolving relative paths against PROJECT_DIR)
@@ -135,22 +144,127 @@ else
   pass "Dedicated PostgreSQL exporter user configured (${POSTGRES_EXPORTER_USER})"
 fi
 
-# 5. SMTP configuration & optional TCP probe
-if [[ -z "${SMTP_USER:-}" || "${SMTP_USER}" == your_* || -z "${SMTP_PASSWORD:-}" || "${SMTP_PASSWORD}" == your_* ]]; then
-  warn "SMTP credentials appear unconfigured or placeholder (${SMTP_HOST:-unset})"
-else
-  pass "SMTP credentials are configured (${SMTP_HOST:-unset})"
-  if [[ "${SKIP_SMTP}" != "true" && -n "${SMTP_HOST:-}" ]]; then
-    smtp_h="${SMTP_HOST%:*}"
-    smtp_p="${SMTP_HOST##*:}"
-    if [[ -n "${smtp_h}" && "${smtp_p}" =~ ^[0-9]+$ ]]; then
-      if timeout 5 bash -c "exec 3<>/dev/tcp/${smtp_h}/${smtp_p}" 2>/dev/null; then
-        pass "SMTP TCP reachability verified (${smtp_h}:${smtp_p})"
-      else
-        warn "Could not open TCP connection to SMTP endpoint ${smtp_h}:${smtp_p}"
-      fi
+# 5. Email / Mail Relay configuration & optional upstream reachability probe
+MAIL_PROVIDER_VAL="${MAIL_PROVIDER:-brevo}"
+MAIL_PROVIDER_VAL="${MAIL_PROVIDER_VAL,,}"
+MAIL_SENDER_EFFECTIVE="${MAIL_SENDER_ADDRESS:-${SMTP_SENDER_ADDRESS:-}}"
+
+is_mail_placeholder() {
+  local v="${1:-}"
+  [[ -z "${v}" || "${v}" == REPLACE_WITH_* || "${v}" == your_* || "${v}" == YOUR_* ]]
+}
+
+check_tcp_endpoint() {
+  local host="$1"
+  local port="$2"
+  local label="$3"
+  if [[ -n "${host}" && "${port}" =~ ^[0-9]+$ ]]; then
+    if timeout 5 bash -c "exec 3<>/dev/tcp/${host}/${port}" 2>/dev/null; then
+      pass "${label} TCP reachability verified (${host}:${port})"
+    else
+      warn "Could not open TCP connection to ${label} (${host}:${port})"
     fi
   fi
+}
+
+if [[ -f "${PROJECT_DIR}/mail-relay/mail_relay/server.py" ]]; then
+  pass "Internal mail-relay package present (mail-relay/mail_relay/server.py)"
+else
+  fail "Missing ${PROJECT_DIR}/mail-relay/mail_relay/server.py"
+fi
+
+if [[ -n "${MAIL_RELAY_AUTH_USER:-}" && -z "${MAIL_RELAY_AUTH_PASSWORD:-}" ]] \
+  || [[ -z "${MAIL_RELAY_AUTH_USER:-}" && -n "${MAIL_RELAY_AUTH_PASSWORD:-}" ]]; then
+  fail "MAIL_RELAY_AUTH_USER and MAIL_RELAY_AUTH_PASSWORD must either both be set or both be empty"
+fi
+
+if [[ "${MAIL_PROVIDER_VAL}" != "log" ]] && is_mail_placeholder "${MAIL_SENDER_EFFECTIVE}"; then
+  warn "MAIL_SENDER_ADDRESS is empty or uses a placeholder"
+elif [[ -n "${MAIL_SENDER_EFFECTIVE}" ]]; then
+  pass "Mail sender configured (${MAIL_SENDER_EFFECTIVE})"
+fi
+
+if ! profile_has_service "${ACTIVE_PROF}" "mail-relay"; then
+  if [[ -n "${DIRECT_SMTP_HOST:-}" ]]; then
+    pass "Profile '${ACTIVE_PROF}' omits mail-relay sidecar; DIRECT_SMTP_HOST configured (${DIRECT_SMTP_HOST})"
+  else
+    pass "Profile '${ACTIVE_PROF}' omits mail-relay sidecar (outbound email disabled at zero-moment unless DIRECT_SMTP_HOST is set)"
+  fi
+else
+  case "${MAIL_PROVIDER_VAL}" in
+  brevo)
+    brevo_url="${BREVO_API_URL:-https://api.brevo.com/v3/smtp/email}"
+    if [[ "${brevo_url}" != https://* ]]; then
+      fail "BREVO_API_URL (${brevo_url}) must use https://"
+    fi
+    if is_mail_placeholder "${BREVO_API_KEY:-}"; then
+      if [[ "${MAIL_STRICT_CONFIG:-false}" == "true" ]]; then
+        fail "MAIL_PROVIDER=brevo with MAIL_STRICT_CONFIG=true, but BREVO_API_KEY is missing or placeholder"
+      else
+        warn "MAIL_PROVIDER=brevo selected, but BREVO_API_KEY is missing or placeholder"
+      fi
+    else
+      pass "Mail provider configured: brevo (Brevo API v3 -> ${brevo_url})"
+      if [[ "${SKIP_SMTP}" != "true" ]]; then
+        brevo_host="${brevo_url#https://}"
+        brevo_host="${brevo_host%%/*}"
+        brevo_port="443"
+        if [[ "${brevo_host}" == *:* ]]; then
+          brevo_port="${brevo_host##*:}"
+          brevo_host="${brevo_host%:*}"
+        fi
+        check_tcp_endpoint "${brevo_host}" "${brevo_port}" "Brevo API"
+      fi
+    fi
+    ;;
+  brevo-smtp)
+    bsmtp_host="${BREVO_SMTP_HOST:-smtp-relay.brevo.com:587}"
+    bsmtp_user="${BREVO_SMTP_USER:-${SMTP_USER:-}}"
+    bsmtp_pass="${BREVO_SMTP_PASSWORD:-${SMTP_PASSWORD:-}}"
+    if is_mail_placeholder "${bsmtp_user}" || is_mail_placeholder "${bsmtp_pass}"; then
+      if [[ "${MAIL_STRICT_CONFIG:-false}" == "true" ]]; then
+        fail "MAIL_PROVIDER=brevo-smtp with MAIL_STRICT_CONFIG=true, but BREVO_SMTP_USER/PASSWORD are missing or placeholder"
+      else
+        warn "MAIL_PROVIDER=brevo-smtp credentials appear unconfigured or placeholder (${bsmtp_host})"
+      fi
+    else
+      pass "Mail provider configured: brevo-smtp (${bsmtp_host})"
+      if [[ "${SKIP_SMTP}" != "true" ]]; then
+        check_tcp_endpoint "${bsmtp_host%:*}" "${bsmtp_host##*:}" "Brevo SMTP"
+      fi
+    fi
+    ;;
+  smtp)
+    if [[ -z "${SMTP_HOST:-}" ]]; then
+      fail "MAIL_PROVIDER=smtp selected, but SMTP_HOST is empty"
+    elif [[ "${SMTP_TLS:-true}" == "true" ]] && (is_mail_placeholder "${SMTP_USER:-}" || is_mail_placeholder "${SMTP_PASSWORD:-}"); then
+      if [[ "${MAIL_STRICT_CONFIG:-false}" == "true" ]]; then
+        fail "MAIL_PROVIDER=smtp with MAIL_STRICT_CONFIG=true, but SMTP_USER/PASSWORD are missing or placeholder"
+      else
+        warn "MAIL_PROVIDER=smtp credentials appear unconfigured or placeholder (${SMTP_HOST})"
+      fi
+    else
+      pass "Mail provider configured: smtp (${SMTP_HOST}, tls=${SMTP_TLS:-true})"
+      if [[ "${SKIP_SMTP}" != "true" ]]; then
+        smtp_h="${SMTP_HOST%:*}"
+        smtp_p="${SMTP_HOST##*:}"
+        if [[ "${smtp_h}" == "${smtp_p}" ]]; then
+          smtp_p="$([[ "${SMTP_TLS:-true}" == "true" ]] && echo 587 || echo 25)"
+        fi
+        check_tcp_endpoint "${smtp_h}" "${smtp_p}" "SMTP"
+      fi
+    fi
+    ;;
+  log)
+    pass "Mail provider configured: log (local dev/debug sink; external delivery disabled)"
+    if [[ "${MAIL_LOG_BODY:-false}" == "true" ]]; then
+      warn "MAIL_LOG_BODY=true logs full email bodies (including OTP/reset links); keep false in production"
+    fi
+    ;;
+  *)
+    fail "Invalid MAIL_PROVIDER='${MAIL_PROVIDER_VAL}' (supported: brevo, brevo-smtp, smtp, log)"
+    ;;
+esac
 fi
 
 # 6. Traefik dynamic configuration
@@ -192,6 +306,14 @@ if [[ "${SKIP_DOCKER}" != "true" ]]; then
     fi
     if docker info >/dev/null 2>&1; then
       pass "Docker daemon is reachable"
+      RUN_PROF="$(detect_running_profile)"
+      if [[ "${RUN_PROF}" == "stopped" ]]; then
+        warn "Stack is currently stopped (0 containers running; configured profile: ${ACTIVE_PROF})"
+      elif [[ "${RUN_PROF}" == "${ACTIVE_PROF}" ]]; then
+        pass "Running Docker profile matches .env (${RUN_PROF})"
+      else
+        warn "Running Docker profile (${RUN_PROF}) differs from .env (${ACTIVE_PROF}); reconcile with: sudo ./scripts/profile.sh switch ${ACTIVE_PROF}"
+      fi
     else
       warn "Docker daemon is not reachable by current user (may require sudo)"
     fi

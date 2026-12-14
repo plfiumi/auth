@@ -22,7 +22,7 @@ flowchart TB
 
     Hub["eWapp Identity Platform<br/>auth.ewapp.com.ar<br/>(ZITADEL v4 + Login V2)"]
 
-    SMTP["Relay SMTP TLS<br/>(p.ej. Brevo :587)"]
+    SMTP["Proveedor de Correo<br/>(Brevo API v3 HTTPS :443<br/>o SMTP :587 vía mail-relay)"]
     Offsite["Storage Offsite<br/>(rclone S3/GCS/B2)"]
     Webhook["Canal de Alertas<br/>(Slack / Discord / ntfy)"]
     GitHub["GitHub Releases API<br/>(Chequeo de versiones)"]
@@ -31,7 +31,7 @@ flowchart TB
     Apps1P -->|OIDC / OAuth 2.1 / JWKS| Hub
     Apps3P -->|OIDC / SAML 2.0 / M2M| Hub
     Admins -->|gRPC / Terraform / SSH| Hub
-    Hub -->|STARTTLS :587| SMTP
+    Hub -->|HTTPS :443 / STARTTLS :587| SMTP
     Hub -->|Backups cifrados age| Offsite
     Hub -->|JSON Webhook| Webhook
     Hub -->|HTTPS API| GitHub
@@ -78,15 +78,20 @@ flowchart LR
 
 ### 2.1 Servicios Core (`docker-compose.yml`)
 
-| Servicio | Imagen Pineada (`.env.example`) | Usuario | RootFS | Límites (`mem` / `cpu` / `pids`) | Healthcheck |
+| Servicio | Imagen Pineada (`.env.example`) | Usuario | RootFS | Límites Perfil A Default (`mem` / `cpu` / `pids`) | Healthcheck |
 | :--- | :--- | :---: | :---: | :---: | :--- |
-| **`bootstrap-init`** | `alpine:3.21` | `root` (caps mínimas `CHOWN`, `FOWNER`, `DAC_OVERRIDE`) | `read_only` | `64m` / `0.25` / `32` | One-shot (`restart: "no"`), condición `service_completed_successfully`. |
-| **`proxy`** | `traefik:v3.6.8` | `65534:65534` (`nobody`) | `read_only` + `/tmp` 16m | `256m` / `0.5` / `128` | `traefik healthcheck --ping` (cada 15s, 5 reintentos). |
-| **`zitadel-api`** | `ghcr.io/zitadel/zitadel:v4.13.0` | `1000:1000` (`ZITADEL_UID:GID`) | `read_only` + `/tmp` 64m | `1g` / `1.5` / `256` | `/app/zitadel ready` (cada 10s, timeout 30s, 12 reintentos). |
-| **`zitadel-login`** | `ghcr.io/zitadel/zitadel-login:v4.13.0` | `1000:1000` (`ZITADEL_UID:GID`) | `read_only` + `/tmp` 64m + `/app/.next/cache` 64m | `512m` / `1.0` / `256` | `node /app/healthcheck.mjs http://localhost:3000/ui/v2/login/healthy`. |
-| **`postgres`** | `postgres:17.2-alpine` | `postgres` (drop de privs en entrypoint) | `read_only` + `/tmp` 128m + `/var/run/postgresql` 64m | `1g` / `1.5` / `256` (`shm_size: 256m`) | `pg_isready -d "$POSTGRES_DB" -U "$POSTGRES_ADMIN_USER"`. |
+| **`bootstrap-init`** | `alpine:3.21` | `root` (caps mínimas `CHOWN`, `FOWNER`, `DAC_OVERRIDE`) | `read_only` | `32m` / `0.25` / `32` | One-shot (`restart: "no"`), condición `service_completed_successfully`. |
+| **`proxy`** | `traefik:v3.6.8` | `65534:65534` (`nobody`) | `read_only` + `/tmp` 8m | `64m` (`44MiB` Go) / `0.25` / `64` | `traefik healthcheck --ping` (`start_interval: 5s`, estable `60s`). |
+| **`zitadel-api`** | `ghcr.io/zitadel/zitadel:v4.13.0` | `1000:1000` (`ZITADEL_UID:GID`) | `read_only` + `/tmp` 16m | `300m` (`220MiB` Go) / `1.0` / `128` | `/app/zitadel ready` (`start_interval: 5s`, estable `60s`). |
+| **`zitadel-login`** | `ghcr.io/zitadel/zitadel-login:v4.13.0` | `1000:1000` (`ZITADEL_UID:GID`) | `read_only` + `/tmp` 16m + `/app/.next/cache` 16m | `160m` (`96MB` V8) / `0.5` / `128` | `NODE_OPTIONS=--max-old-space-size=16 node /app/healthcheck.mjs ...` (`60s`). |
+| **`mail-relay`** | `python:3.12.16-alpine` | `1000:1000` (`ZITADEL_UID:GID`) | `read_only` + `/tmp` 8m | `48m` / `0.25` / `32` | `GET http://127.0.0.1:8025/healthz` (`start_interval: 5s`, estable `60s`). |
+| **`postgres`** | `postgres:17.2-alpine` | `postgres` (drop de privs en entrypoint) | `read_only` + `/tmp` 16m + `/var/run/postgresql` 16m | `192m` / `1.0` / `128` (`shm_size: 64m`) | `pg_isready -d "$POSTGRES_DB" -U "$POSTGRES_ADMIN_USER"` (cada `15s`). |
 
-**Presupuesto agregado de cómputo del stack core:** ~`2.75 GB` RAM límite (sin observabilidad) y `4.5 vCPU` techo nominal (`~3.7 GB` RAM con overlay de observabilidad y tracing completo).
+**Presupuesto agregado de cómputo por Perfil Conmutable (`./scripts/profile.sh`):**
+- **Perfil A (`a` — Default, 5 contenedores):** **`764 MB`** techo `mem_limit` (**`~360–470 MB` RAM real RSS**) y `3.0 vCPU` nominales, conservando 100% de capacidades de Auth, Login V2 y correo HTTPS Brevo.
+- **Perfil B (`b` — Lean, 3 contenedores):** **`652 MB`** techo (**`~280–370 MB` RSS**), eliminando `proxy` y `mail-relay` (`docker-compose.profile-b.yml`).
+- **Perfil C (`c` — Zero-Moment, 2 contenedores):** **`400 MB`** techo (**`~185–250 MB` RSS**), solo `postgres` + `zitadel-api` con Login V1 integrado (`docker-compose.profile-c.yml`).
+- **Perfil Baseline (`baseline` — Full + Observabilidad, 9 contenedores):** **`3,776 MB`** techo (**`~1.05–1.65 GB` RSS**). Ver comparativa visual e infografías en [05-perfiles-memoria-y-optimizacion-recursos.md](./05-perfiles-memoria-y-optimizacion-recursos.md).
 
 ### 2.2 Servicios del Overlay de Observabilidad (`docker-compose.observability.yml`)
 
@@ -193,7 +198,7 @@ ZITADEL v4 utiliza un patrón **Event Sourcing + CQRS** sobre PostgreSQL:
 | **Base de Datos** | `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_SSL_MODE`, `POSTGRES_ADMIN_USER`, `POSTGRES_ADMIN_PASSWORD`, `ZITADEL_DB_USER`, `ZITADEL_DB_PASSWORD` | Separación entre rol admin (init/migraciones/backups) y rol runtime (`zitadel`). Fallback automático a admin si `ZITADEL_DB_*` no está definido. |
 | **Recursos y Logs Docker** | `*_MEM_LIMIT`, `*_CPUS`, `POSTGRES_SHM_SIZE`, `DOCKER_LOG_MAX_SIZE` (`20m`), `DOCKER_LOG_MAX_FILE` (`5`) | Evita agotamiento de disco por logs de contenedores (`100 MB` máx/servicio). |
 | **Observabilidad y OTel** | `ZITADEL_INSTRUMENTATION_METRIC_EXPORTER_TYPE`, `ZITADEL_INSTRUMENTATION_TRACE_EXPORTER_*`, `LOGIN_OTEL_*`, `PROMETHEUS_BIND_IP`, `PROMETHEUS_RETENTION` | El overlay `docker-compose.observability.yml` activa automáticamente `prometheus` en `zitadel-api`. |
-| **Correo SMTP** | `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_SENDER_ADDRESS`, `SMTP_SENDER_NAME`, `SMTP_TLS` | Ejemplo configurado para Brevo (`smtp-relay.brevo.com:587` con TLS). Verificado por `doctor.sh`. |
+| **Correo y Mail Relay** | `MAIL_PROVIDER` (`brevo` \| `brevo-smtp` \| `smtp` \| `log`), `MAIL_SENDER_ADDRESS`, `MAIL_SENDER_NAME`, `MAIL_REPLY_TO`, `MAIL_FORCE_SENDER`, `MAIL_STRICT_CONFIG`, `BREVO_API_KEY`, `BREVO_API_URL`, `BREVO_TAGS`, `BREVO_SANDBOX`, `BREVO_SMTP_*`, `SMTP_*` | ZITADEL entrega siempre a `mail-relay:2525`; cambiar `MAIL_PROVIDER` en `.env` + `docker compose up -d` aplica al instante (incluso en DB existentes). Verificado por `doctor.sh` y `test-mail.sh`. |
 | **Backups y Operaciones** | `BACKUP_DIR`, `BACKUP_RETENTION_DAYS` (`7`), `BACKUP_MIN_KEEP` (`5`), `PRE_UPDATE_BACKUP_RETENTION_DAYS` (`30`), `BACKUP_AGE_RECIPIENT`, `BACKUP_AGE_IDENTITY_FILE`, `BACKUP_ENCRYPTION_REQUIRED`, `BACKUP_RCLONE_REMOTE` | Retención diferenciada por tag (`daily`, `manual`, `pre-update`), cifrado asimétrico `age` y copia offsite `rclone`. |
 | **Automatización y Alertas** | `OPS_LOG_DIR`, `AUTO_UPDATE_ALLOW_MAJOR` (`false`), `AUTO_ROLLBACK_ON_FAILURE` (`true`), `GITHUB_TOKEN`, `DOCKER_PRUNE_SCOPE` (`project`), `DISK_WARN_PERCENT` (`85`), `TLS_CERT_WARN_DAYS` (`14`), `ALERT_WEBHOOK_URL` | `ALERT_WEBHOOK_URL` emite JSON compatible con Slack (`text`) y Discord (`content`). |
 
@@ -260,3 +265,19 @@ El directorio `terraform/` implementa configuración declarativa de ZITADEL medi
 - **Estado:** Aceptado (implementado en `8bfb355` y completado en `ef43b15`).
 - **Decisión:** Mantener Prometheus (`127.0.0.1:9090`), `postgres-exporter` y `otel-collector` en `docker-compose.observability.yml` con perfiles `observability` y `tracing`, activando `ZITADEL_INSTRUMENTATION_METRIC_EXPORTER_TYPE=prometheus` solo cuando se carga el overlay.
 - **Consecuencias:** (+) Cero sobrecarga en despliegues mínimos y aislamiento estricto de `/debug/metrics`. (−) Falta incorporar Alertmanager y visualización (Grafana) para cerrar el ciclo de alertas productivas (ver **AUD-005**).
+
+### ADR-009: Estrategia MFA Multicanal con Deflexión Costo Cero y Enrutamiento WhatsApp-First vía Sidecar HTTP
+- **Estado:** Propuesto / Planificado en 4 Etapas ([04-estrategia-mfa-multicanal-whatsapp-sms-totp.md](./04-estrategia-mfa-multicanal-whatsapp-sms-totp.md)).
+- **Contexto:** eWapp requiere ofrecer autenticación de doble factor accesible para usuarios finales y organizaciones licenciadas —cubriendo **Google Authenticator**, **App Contraseñas de Apple (iCloud Keychain)**, **Passkeys**, **WhatsApp** y **SMS**— minimizando el OPEX recurrente en Argentina (`+54`) y evitando mantener un fork custom de `zitadel-login`.
+- **Decisión:**
+  1. Priorizar factores de **costo cero** basados en estándares abiertos ya activos en `terraform/main.tf`: `SECOND_FACTOR_TYPE_OTP` (TOTP RFC 6238 compatible simultáneamente con Google Authenticator y Apple Passwords), Passkeys/WebAuthn (`SECOND_FACTOR_TYPE_U2F` / `PASSWORDLESS_TYPE_ALLOWED`) y `SECOND_FACTOR_TYPE_OTP_EMAIL` vía `mail-relay`.
+  2. Resolver WhatsApp y SMS sin forkear `zitadel-login` conectando `zitadel_sms_provider_http` (`SECOND_FACTOR_TYPE_OTP_SMS`) a un sidecar interno endurecido que enruta en primera instancia a **Meta WhatsApp Business Cloud API** directa (plantilla `AUTHENTICATION`, `~USD 0.026`) y conmuta automáticamente a **SMS** (`AWS SNS` o `Brevo SMS`) solo ante error de Meta o reintento dentro de 90 segundos, protegido por lista blanca de prefijos y tope presupuestario diario.
+- **Consecuencias:** (+) Ahorro proyectado de 75%–90% frente a SMS puro, cero *vendor lock-in* y compatibilidad intacta con `scripts/update.sh`. (−) Requiere verificación comercial en Meta Business Manager, normalización de numeración móvil argentina (`+549`) y controles anti-*SMS Pumping* en el sidecar.
+
+### ADR-010: Sistema de 4 Perfiles de Memoria Conmutables en Caliente con Perfil A Low-RAM por Defecto
+- **Estado:** Aceptado (implementado en [05-perfiles-memoria-y-optimizacion-recursos.md](./05-perfiles-memoria-y-optimizacion-recursos.md) y `scripts/profile.sh`).
+- **Contexto:** En servidores single-host o compartidos con otros servicios productivos de eWapp, el techo original de `3,776 MB` (`~1.05–1.65 GB` RSS + picos de `+70–120 MB` cada 10s por subprocesos `node`/`zitadel` en healthchecks) consume memoria innecesaria durante etapas iniciales o de tráfico Tier 1.
+- **Decisión:**
+  1. Adoptar **Perfil A (`RESOURCE_PROFILE=a`, `764 MB` techo / `~360–470 MB` RSS, 5 contenedores)** como configuración por defecto en `docker-compose.yml` y `.env.example`, acotando `GOMEMLIMIT`/`GOGC` en Go, `--max-old-space-size=96` en V8 (`16` en healthcheck), `shared_buffers=32MB` en PostgreSQL 17, zonas `1m`/`2m` en Host Nginx y `start_interval: 5s` + `interval: 60s` en healthchecks.
+  2. Proveer overlays declarativos para **Perfil B (`652 MB`, 3 contenedores)** (`docker-compose.profile-b.yml`), **Perfil C (`400 MB`, 2 contenedores con Login V1 integrado)** (`docker-compose.profile-c.yml`) y **Perfil Baseline (`3,776 MB`, 9 contenedores con observabilidad)** (`docker-compose.observability.yml`), etiquetando cada contenedor con `com.ewapp.resource.profile` y gestionando inspección/conmutación atómica vía `./scripts/profile.sh`.
+- **Consecuencias:** (+) Reduce el consumo real de RAM entre **~70% y ~85%** según el perfil elegido; visibilidad instantánea del perfil activo (`./scripts/profile.sh status`) con detección automática de `DRIFT`; todos los scripts operacionales (`maintain.sh`, `smoke-test.sh`, `restore.sh`, `update.sh`, `doctor.sh`) se adaptan dinámicamente al perfil activo. (−) Los Perfiles A/B/C prescinden del stack local Prometheus/Alertmanager hasta que se conmute a `baseline`; los Perfiles B y C requieren aplicar su plantilla correspondiente en Host Nginx (`grpc_pass` directo).

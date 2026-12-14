@@ -16,7 +16,9 @@ Consulta el **[Centro de Documentación (`docs/README.md`)](docs/README.md)** pa
 | :--- | :--- | :--- |
 | **Funcional** | [Visión, Multi-Tenant y Modelo de Licenciamiento](docs/functional/01-vision-y-modelo-funcional.md) | Dominio IAM, *Project Grants* para terceros licenciados, actores, casos de uso `UC-01`..`UC-12` y matriz RF/RNF. |
 | **Integración** | [Guía de Integración de Aplicaciones (1P y 3P)](docs/functional/02-guia-integracion-aplicaciones.md) | Flujos OIDC/PKCE/M2M/SAML, contrato de claims JWT, ejemplos TypeScript & Python, onboarding y rate limits. |
-| **Arquitectura** | [Arquitectura Técnica y ADRs (`ADR-001`..`008`)](docs/technical/01-arquitectura-tecnica.md) | Diagramas C4, routing Nginx→Traefik→ZITADEL, límites de recursos, tuning PostgreSQL 17 y referencia `.env`. |
+| **Arquitectura** | [Arquitectura Técnica y ADRs (`ADR-001`..`010`)](docs/technical/01-arquitectura-tecnica.md) | Diagramas C4, routing Nginx→Traefik→ZITADEL, límites de recursos, tuning PostgreSQL 17 y referencia `.env`. |
+| **Memoria y Perfiles** | [Perfiles de Memoria (`A`/`B`/`C`/`Baseline`) e Infografías](docs/technical/05-perfiles-memoria-y-optimizacion-recursos.md) | 4 infografías comparativas (*Wins vs. Losses*), **Perfil A Low-RAM por defecto (`764 MB`)**, inspección y cambio en caliente con `scripts/profile.sh`. |
+| **MFA Multicanal** | [Estrategia MFA (Google/Apple Auth, WhatsApp y SMS)](docs/technical/04-estrategia-mfa-multicanal-whatsapp-sms-totp.md) | Análisis económico (`+54`), TOTP Google/Apple, Passkeys, alternativas de arquitectura (sidecar HTTP WhatsApp-first + fallback SMS) y hoja de ruta en 4 etapas. |
 | **Seguridad** | [Seguridad, Threat Model STRIDE y Hardening](docs/technical/02-seguridad-y-hardening.md) | Defensa en profundidad (6 capas), matriz de contenedores, custodia de `ZITADEL_MASTERKEY` y compliance. |
 | **Operaciones** | [Manual SRE, Observabilidad, Runbooks y DR](docs/technical/03-operaciones-runbooks-y-dr.md) | Matriz de features administrables, scripts, Systemd Timers, Prometheus/Alertmanager y Runbooks `RB-01`..`RB-11`. |
 | **Auditoría** | [Auditoría Integral Baseline (`EWAPP-IAM-AUD-2026-01`)](docs/audits/01-auditoria-integral-tecnica-seguridad-operativa.md) | Scorecard de madurez (**84.4/100** post-Ronda 1), 18 hallazgos forenses (`AUD-001`..`AUD-018`) y seguimiento. |
@@ -28,6 +30,7 @@ Consulta el **[Centro de Documentación (`docs/README.md`)](docs/README.md)** pa
 ## Tabla de Contenidos (Guía Rápida Operativa)
 
 - [Arquitectura y Enrutamiento](#arquitectura-y-enrutamiento)
+- [Perfiles de Memoria y Consumo de Recursos (Default: Perfil A)](#perfiles-de-memoria-y-consumo-de-recursos-default-perfil-a)
 - [Servicios y Volúmenes](#servicios-y-volúmenes)
 - [Controles de Seguridad y Hardening](#controles-de-seguridad-y-hardening)
 - [Prerrequisitos](#prerrequisitos)
@@ -64,6 +67,27 @@ Internet ──HTTPS (443)──▶ Host Nginx (TLS, HSTS, rate limits, bloquea 
 
 ---
 
+## Perfiles de Memoria y Consumo de Recursos (Default: Perfil A)
+
+El proyecto arranca por defecto en **Perfil A (`Tuned Core — Balanced Low-RAM`)** y permite inspeccionar o cambiar de perfil en caliente en producción con `./scripts/profile.sh`. Las 4 infografías comparativas (*Wins vs. Losses*) y el Runbook `RB-13` se documentan en [docs/technical/05-perfiles-memoria-y-optimizacion-recursos.md](docs/technical/05-perfiles-memoria-y-optimizacion-recursos.md):
+
+| Perfil | Contenedores | Techo `mem_limit` | RAM Real Estimada (RSS) | Qué Conserva / Qué Sacrifica |
+| :--- | :---: | :---: | :---: | :--- |
+| **`a` *(Default)*** | **5** | **`764 MB`** (`-80%`) | **`~360 – 470 MB`** | **100% Auth, Consola, Login V2, Traefik y `mail-relay` HTTPS Brevo.** Desactiva Prometheus/Alertmanager y acota heaps Go/V8, pools PG (`32MB` buffers) y healthchecks (`60s`). |
+| **`b`** | **3** | **`652 MB`** (`-83%`) | **`~280 – 370 MB`** | Conserva Login V2; elimina `proxy` (Traefik) y `mail-relay` (requiere `grpc_pass` directo en Host Nginx con plantilla `profile-b`). |
+| **`c`** | **2** | **`400 MB`** (`-89%`) | **`~185 – 250 MB`** | *Zero-Moment Ultra-Minimal:* solo `postgres` + `zitadel-api` usando **Login V1 integrado** (`/ui/login`), sin Node.js/Python ni correo saliente por defecto. |
+| **`baseline`** | **9** | `3,776 MB` | `~1,050 – 1,650 MB` | Topología enterprise completa (`1g` PG/API, `100` conns) + Prometheus, Alertmanager, `postgres-exporter` y `blackbox-exporter`. |
+
+```bash
+./scripts/profile.sh                           # Ver qué perfil está corriendo y cuánta RAM usa cada contenedor
+./scripts/profile.sh --short                   # Resumen de 1 línea (RUNNING / CONFIGURED / SYNC / RSS / LIMIT)
+./scripts/profile.sh list                      # Listar los 4 perfiles y sus trade-offs
+./scripts/profile.sh switch b --dry-run        # Previsualizar cambio de perfil sin modificar nada
+sudo ./scripts/profile.sh switch a --yes       # Aplicar cambio de perfil en caliente en producción
+```
+
+---
+
 ## Servicios y Volúmenes
 
 | Componente | Imagen (default en `.env.example`) | Rol | Healthcheck / Ciclo de Vida |
@@ -72,6 +96,7 @@ Internet ──HTTPS (443)──▶ Host Nginx (TLS, HSTS, rate limits, bloquea 
 | `proxy` | `traefik:v3.6.8` | Router L7 interno socketless (`127.0.0.1:8080 -> :8080`) | `traefik healthcheck --ping` |
 | `zitadel-api` | `ghcr.io/zitadel/zitadel:v4.13.0` | Core ZITADEL API, OIDC/SAML, gRPC (`--masterkeyFromEnv`) | `/app/zitadel ready` |
 | `zitadel-login` | `ghcr.io/zitadel/zitadel-login:v4.13.0` | Interfaz Next.js Login V2 (`/ui/v2/login`) | `node /app/healthcheck.mjs http://localhost:3000/ui/v2/login/healthy` |
+| `mail-relay` | `python:3.12.16-alpine` | Sidecar SMTP interno → Brevo API v3 / Brevo SMTP / SMTP genérico / Log (`MAIL_PROVIDER`) | `GET http://127.0.0.1:8025/healthz` |
 | `postgres` | `postgres:17.2-alpine` | Base relacional EventStore/Proyecciones (`--data-checksums`) | `pg_isready -d "$POSTGRES_DB" -U "$POSTGRES_ADMIN_USER"` |
 
 - **Red:** `zitadel` (bridge interna compartida por todos los servicios).
@@ -111,7 +136,7 @@ Internet ──HTTPS (443)──▶ Host Nginx (TLS, HSTS, rate limits, bloquea 
    Reemplazar todos los placeholders en `.env`:
    - `ZITADEL_MASTERKEY`: clave maestra de **exactamente 32 caracteres** (`openssl rand -hex 16`). **Guardar una copia offline segura — sin ella, los dumps no pueden descifrar secretos de ZITADEL.**
    - `POSTGRES_ADMIN_PASSWORD` y `ZITADEL_DB_PASSWORD`.
-   - `SMTP_USER`, `SMTP_PASSWORD` y datos del remitente.
+   - `MAIL_PROVIDER` (`brevo` [API v3 HTTPS], `brevo-smtp`, `smtp` genérico o `log`), `MAIL_SENDER_ADDRESS`, `MAIL_SENDER_NAME` y las credenciales del provider elegido (`BREVO_API_KEY`, `BREVO_SMTP_*` o `SMTP_*`).
    - Recomendado: `BACKUP_AGE_RECIPIENT` (`age-keygen -o backup-key.txt`, conservar clave privada offline y colocar solo la pública `age1...` en `.env`).
 
 2. **Ejecutar diagnóstico preflight:**
@@ -166,7 +191,10 @@ Todos los scripts cargan `scripts/_common.sh`, coordinan concurrencia mediante `
 
 | Script | Uso | Propósito |
 | :--- | :--- | :--- |
-| `scripts/doctor.sh` | `./scripts/doctor.sh [--skip-smtp] [--skip-docker]` | Preflight de solo lectura (permisos `.env`, masterkey 32 chars, admin bootstrap, vigencia PAT, rol exporter, compose config, TCP SMTP, higiene backups). |
+| `scripts/profile.sh` | `./scripts/profile.sh [status\|list\|switch <a\|b\|c\|baseline>]` | Inspecciona el perfil activo en `.env` vs Docker (con RSS real por contenedor y detección de `DRIFT`) y conmuta perfiles de memoria en producción. |
+| `scripts/doctor.sh` | `./scripts/doctor.sh [--skip-mail\|--skip-smtp] [--skip-docker]` | Preflight de solo lectura (perfil activo, permisos `.env`, masterkey 32 chars, admin bootstrap, vigencia PAT, rol exporter, compose config, `MAIL_PROVIDER` + conectividad upstream, higiene backups). |
+| `scripts/test-mail.sh` | `./scripts/test-mail.sh [--status] <dest@email>` | Verifica `/healthz` del sidecar `mail-relay` y envía un correo de prueba E2E usando el `MAIL_PROVIDER` activo en `.env`. |
+| `scripts/configure-zitadel-mail.sh` | `ZITADEL_PAT=<pat> ./scripts/configure-zitadel-mail.sh [--test <email>]` | Vincula idempotentemente una instancia **ya inicializada** de ZITADEL al sidecar `mail-relay:2525` vía Admin API. |
 | `scripts/smoke-test.sh` | `./scripts/smoke-test.sh [--internal-only\|--external-only]` | Pruebas sintéticas de OIDC discovery (JSON), JWKS (`/oauth/v2/keys`), `/debug/ready`, Login V2 health, aislamiento `/debug/metrics` y expiración TLS. |
 | `scripts/setup-db-exporter-role.sh` | `sudo ./scripts/setup-db-exporter-role.sh` | Aprovisiona idempotentemente el rol mínimo `pg_monitor` (`POSTGRES_EXPORTER_USER`) para `postgres-exporter`. |
 | `scripts/backup.sh` | `sudo ./scripts/backup.sh [--tag daily\|pre-update\|manual]` | `pg_dump -F c` verificado, cifrado `age` opcional, `.meta` SHA-256, retención escalonada y sync `rclone`. |
@@ -209,25 +237,32 @@ Consulta [terraform/README.md](terraform/README.md) para el starter declarativo 
 ├── .gitignore                              # Excluye .env, secrets/, backups/, logs/, estado Terraform
 ├── CHANGELOG.md                            # Historial SemVer de cambios y notas de migración
 ├── README.md                               # Introducción, índice documental y Quick Start
-├── docker-compose.yml                      # Stack core: Traefik v3 + ZITADEL API + Login V2 + PostgreSQL 17
+├── docker-compose.yml                      # Stack core (Perfil A default, 764 MB): Traefik v3 + ZITADEL + Login V2 + mail-relay + PG 17
+├── docker-compose.profile-b.yml            # Overlay Perfil B (Lean, 652 MB, 3 contenedores: sin Traefik ni mail-relay)
+├── docker-compose.profile-c.yml            # Overlay Perfil C (Zero-Moment, 400 MB, 2 contenedores: solo postgres + zitadel-api Login V1)
 ├── docker-compose.secrets.yml              # Overlay opcional de masterkey vía Docker secret
-├── docker-compose.observability.yml        # Overlay opcional Prometheus + Postgres Exporter + OTel Collector
+├── docker-compose.observability.yml        # Overlay Perfil Baseline / Observabilidad: Prometheus + Alertmanager + Exporters + OTel
+├── mail-relay/                             # Sidecar SMTP interno seleccionable por MAIL_PROVIDER (Brevo API/SMTP/SMTP/Log) + tests
 ├── docs/
 │   ├── README.md                           # Centro de Documentación (rutas por rol + glosario)
-│   ├── assets/                             # 6 diagramas visuales arquitectónicos de alta resolución (.jpg)
+│   ├── assets/                             # 10 diagramas e infografías arquitectónicas de alta resolución (.jpg)
 │   ├── functional/
 │   │   ├── 01-vision-y-modelo-funcional.md # Visión, multi-tenant y modelo de licenciamiento 1P/3P
 │   │   └── 02-guia-integracion-aplicaciones.md # Guía OIDC/PKCE/M2M/SAML + ejemplos TS/Python
 │   ├── technical/
 │   │   ├── 01-arquitectura-tecnica.md      # C4, topología, routing, Postgres tuning, .env y ADRs
 │   │   ├── 02-seguridad-y-hardening.md     # Defensa en profundidad, STRIDE, secretos y compliance
-│   │   └── 03-operaciones-runbooks-y-dr.md # Manual SRE, matriz admin, observabilidad y Runbooks RB-01..RB-11
+│   │   ├── 03-operaciones-runbooks-y-dr.md # Manual SRE, matriz admin, observabilidad y Runbooks RB-01..RB-13
+│   │   ├── 04-estrategia-mfa-multicanal-whatsapp-sms-totp.md # Estrategia económica 2FA/MFA (Google/Apple, WhatsApp, SMS) y etapas
+│   │   └── 05-perfiles-memoria-y-optimizacion-recursos.md # 4 infografías de memoria (Perfiles A/B/C/Baseline), comparativa y RB-13
 │   ├── audits/
 │   │   └── 01-auditoria-integral-tecnica-seguridad-operativa.md # Auditoría baseline (18 hallazgos + plan 30/60/90d)
 │   └── scalability/
 │       └── 01-plan-escalabilidad-y-roadmap.md # Capacidad, cuellos de botella, roadmap 4 fases y Scale Triggers
 ├── nginx/
-│   └── auth.ewapp.com.ar.conf.example      # Plantilla Host Nginx TLS/HTTP2/rate-limit
+│   ├── auth.ewapp.com.ar.conf.example      # Plantilla Host Nginx TLS/HTTP2/rate-limit (Perfiles A y Baseline)
+│   ├── auth.ewapp.com.ar.profile-b.conf.example # Plantilla Host Nginx directa grpc_pass + Login V2 (Perfil B)
+│   └── auth.ewapp.com.ar.profile-c.conf.example # Plantilla Host Nginx directa 100% grpc_pass + alias health (Perfil C)
 ├── observability/
 │   ├── alertmanager.yml                    # Enrutamiento de alertas críticas/warning vía webhook
 │   ├── alerts.yml                          # 7 reglas de alerta Prometheus (API, Login, Traefik, Postgres)

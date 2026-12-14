@@ -8,7 +8,33 @@ El formato se basa en [Keep a Changelog 1.1.0](https://keepachangelog.com/es-ES/
 
 ## [Unreleased]
 
+### Added (Añadido)
+- **Sistema de 4 Perfiles de Memoria Conmutables en Producción (`ADR-010`, `scripts/profile.sh`, Perfil A por defecto):**
+  - **Perfil A (`a` — Default en `docker-compose.yml` y `.env.example`):** reduce el techo total `mem_limit` de `3,776 MB` a **`764 MB` (`-80%`)** y el consumo real a **`~360–470 MB` RSS** (5 contenedores) sin sacrificar capacidades de autenticación, UI Login V2 ni `mail-relay` HTTPS a Brevo (`GOMEMLIMIT`/`GOGC` en Go, `--max-old-space-size=96` en V8 y `16` en healthcheck, `shared_buffers=32MB` en PostgreSQL 17, `start_interval: 5s` + `interval: 60s` en healthchecks, zonas `1m`/`2m` en Host Nginx y tope `96m` en contenedor de simulacro DR `test-restore.sh`).
+  - **Overlays y plantillas Host Nginx para perfiles minimalistas:**
+    - `docker-compose.profile-b.yml` + `nginx/auth.ewapp.com.ar.profile-b.conf.example` (**Perfil B — Lean Stack**, 3 contenedores, **`652 MB`** techo / `~280–370 MB` RSS, `grpc_pass` directo sin Traefik ni `mail-relay`).
+    - `docker-compose.profile-c.yml` + `nginx/auth.ewapp.com.ar.profile-c.conf.example` (**Perfil C — Zero-Moment Ultra-Minimal**, solo 2 contenedores `postgres` + `zitadel-api` con Login V1 integrado, **`400 MB`** techo / `~185–250 MB` RSS y alias `/ui/v2/login/healthy` → `/debug/ready`).
+    - **Perfil Baseline (`baseline`)** preserva la topología completa de 9 contenedores (`3,776 MB`) con Prometheus, Alertmanager, `postgres-exporter` y `blackbox-exporter`.
+  - **Nuevo CLI `scripts/profile.sh` y etiqueta `com.ewapp.resource.profile`:** inspección inmediata (`status`, `--short`, `--json`, `list`) con cruce `.env` vs contenedores vivos (`IN_SYNC` / `DRIFT` + RSS real de `docker stats`) y conmutación atómica (`switch <a|b|c|baseline> [--dry-run] [--no-apply] [--yes] [--token-file <pat>]`).
+  - **Scripts operacionales conscientes del perfil activo (`_common.sh`, `doctor.sh`, `smoke-test.sh`, `maintain.sh`, `restore.sh`, `update.sh`, `test-restore.sh`):** adaptan dinámicamente los servicios esperados y endpoints internos al perfil activo.
+  - **Documentación e Infografías (`docs/technical/05-perfiles-memoria-y-optimizacion-recursos.md` + `docs/assets/07..10`):** 4 infografías de alta resolución (*Wins vs. Losses* para Perfiles A, B, C y Baseline), matriz comparativa integral y Runbook `RB-13`.
+- **Sidecar interno `mail-relay` y selector de provider en `.env` (`MAIL_PROVIDER`):**
+  - Nuevo servicio endurecido `mail-relay` (`python:3.12.16-alpine`, `read_only: true`, `cap_drop: [ALL]`, non-root `UID 1000`, cero dependencias externas) en `mail-relay/` con servidor SMTP interno (`:2525`, compatible con `AUTH PLAIN`/`LOGIN`), parser MIME/RFC 2047 y endpoints `/healthz` + `/metrics` (`:8025`).
+  - Soporte seleccionable desde `.env` mediante `MAIL_PROVIDER`:
+    - `brevo`: **Brevo Transactional Email REST API v3** sobre HTTPS (`:443`), con soporte de `BREVO_TAGS`, `BREVO_SANDBOX` (`X-Sib-Sandbox: drop`) y reintentos con backoff ante `429`/`5xx`.
+    - `brevo-smtp`: Brevo SMTP Relay (`smtp-relay.brevo.com:587`, STARTTLS).
+    - `smtp`: SMTP genérico (Gmail, Amazon SES, Mailgun, Resend, Mailpit) con `SMTP_SSL_MODE=auto|starttls|ssl|none`.
+    - `log`: sink local de desarrollo sin envío externo (`MAIL_LOG_BODY=false` por defecto para proteger OTP/links).
+  - Nuevos scripts operacionales: `scripts/test-mail.sh` (prueba E2E y chequeo `/healthz`) y `scripts/configure-zitadel-mail.sh` (vinculación idempotente de instancias ZITADEL ya inicializadas vía Admin API).
+  - Recurso Terraform opcional `zitadel_email_provider_smtp.mail_relay` (`manage_email_provider = true`).
+  - Observabilidad de correo en Prometheus (`mail-relay:8025/metrics`) y 2 nuevas alertas en `observability/alerts.yml` (`MailRelayDown`, `MailRelayDeliveryFailures`).
+  - Suite de 19 tests unitarios y E2E integrada en `.github/workflows/ci.yml`.
+- **Documentación de Estrategia MFA/2FA Multicanal (`ADR-009`, `RF-13`):**
+  - Nuevo documento técnico-estratégico [docs/technical/04-estrategia-mfa-multicanal-whatsapp-sms-totp.md](docs/technical/04-estrategia-mfa-multicanal-whatsapp-sms-totp.md) detallando factores a costo cero (`SECOND_FACTOR_TYPE_OTP` compatible con Google Authenticator y Apple Passwords/iCloud Keychain, Passkeys y Email OTP), comparativa económica en Argentina (`+54`), 4 alternativas arquitectónicas con `zitadel_sms_provider_http` (WhatsApp Cloud API directa + fallback automático a SMS) y plan de implementación en 4 etapas.
+  - Registrados `ADR-009` en [docs/technical/01-arquitectura-tecnica.md](docs/technical/01-arquitectura-tecnica.md), `RF-13` en [docs/functional/01-vision-y-modelo-funcional.md](docs/functional/01-vision-y-modelo-funcional.md), amenaza STRIDE contra *SMS / WhatsApp Pumping* en [docs/technical/02-seguridad-y-hardening.md](docs/technical/02-seguridad-y-hardening.md) y enlaces en `README.md` / `docs/README.md`.
+
 ### Fixed (Corregido)
+- **Variables SMTP de ZITADEL v4 (`docker-compose.yml`):** reemplazadas las variables inexistentes `ZITADEL_SYSTEMDEFAULTS_NOTIFICATIONS_ENDPOINTS_SMTP_*` por `ZITADEL_DEFAULTINSTANCE_SMTPCONFIGURATION_*` y `ZITADEL_DEFAULTINSTANCE_DOMAINPOLICY_SMTPSENDERADDRESSMATCHESINSTANCEDOMAIN=false` apuntando a `mail-relay:2525`.
 - **Precedencia de métrica Prometheus en overlay (`docker-compose.observability.yml`):** sustituido `${ZITADEL_INSTRUMENTATION_METRIC_EXPORTER_TYPE:-prometheus}` por `${ZITADEL_OBS_METRIC_EXPORTER_TYPE:-prometheus}` para garantizar que el overlay de observabilidad siempre habilite `/debug/metrics` en `zitadel-api` incluso cuando `.env` base declara `ZITADEL_INSTRUMENTATION_METRIC_EXPORTER_TYPE=none`.
 
 ### Changed (Modificado)

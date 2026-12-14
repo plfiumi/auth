@@ -21,3 +21,7 @@ terraform/*.tfstate
 terraform/*.tfstate.*
 terraform/*.tfvars
 !terraform/*.tfvars.example
+
+# Python bytecode
+__pycache__/
+*.py[cod]

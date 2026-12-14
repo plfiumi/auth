@@ -202,10 +202,11 @@ stateDiagram-v2
 | **RF-06** | Emisión de roles de proyecto en ID Token y Access Token JWT. | P0 | **Cumplido** | `terraform/main.tf#L58-L61` |
 | **RF-07** | Bloqueo de login sin grant de proyecto/rol (`has_project_check`, `project_role_check`). | P0 | **Cumplido (`true` por defecto)** | `terraform/main.tf` (cierre **AUD-009**) |
 | **RF-08** | Aprovisionamiento multi-tenant automatizado (`zitadel_org` + `zitadel_project_grant`) para terceros licenciados. | P0 | **Cumplido (IaC `licensed_orgs`)** | `terraform/main.tf` (`zitadel_project_grant.licensed`) |
-| **RF-09** | Política de MFA obligatoria para administradores y configurable por organización cliente (TOTP / Passkeys). | P0 | **Cumplido en IaC** | `terraform/main.tf` (`zitadel_login_policy.ewapp`) |
+| **RF-09** | Política de MFA obligatoria para administradores y configurable por organización cliente (TOTP compatible con Google Authenticator y Apple Passwords / Passkeys). | P0 | **Cumplido en IaC** | `terraform/main.tf` (`zitadel_login_policy.ewapp`) |
 | **RF-10** | Claims personalizados de licencia (`license_tier`, `license_exp`, `tenant_code`) en JWT. | P1 | **Planificado (Fase 3)** | ZITADEL Actions v2 |
 | **RF-11** | Federación BYO-IdP (Google, Microsoft Entra ID, SAML 2.0) por organización cliente. | P1 | **Planificado (Fase 3)** | Recursos `zitadel_org_idp_*` |
 | **RF-12** | Personalización visual (branding/white-label) por organización licenciada. | P2 | **Planificado (Fase 3)** | Recurso `zitadel_label_policy` |
+| **RF-13** | Autenticación 2FA multicanal opcional vía WhatsApp Cloud API con fallback automático a SMS, Email OTP y segmentación por tier de licencia. | P2 | **Diseñado (Etapas 1–4)** | [Estrategia MFA Multicanal](../technical/04-estrategia-mfa-multicanal-whatsapp-sms-totp.md) |
 
 ### 7.2 Requisitos No Funcionales (RNF)
 
@@ -225,6 +226,7 @@ stateDiagram-v2
 
 - [Guía de Integración de Aplicaciones (1st-Party y 3rd-Party)](./02-guia-integracion-aplicaciones.md)
 - [Arquitectura Técnica y ADRs](../technical/01-arquitectura-tecnica.md)
+- [Estrategia MFA Multicanal (TOTP Google/Apple, WhatsApp y SMS)](../technical/04-estrategia-mfa-multicanal-whatsapp-sms-totp.md)
 - [Seguridad, Amenazas STRIDE y Hardening](../technical/02-seguridad-y-hardening.md)
 - [Auditoría Integral de Plataforma](../audits/01-auditoria-integral-tecnica-seguridad-operativa.md)
 - [Plan de Escalabilidad y Roadmap](../scalability/01-plan-escalabilidad-y-roadmap.md)

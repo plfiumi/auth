@@ -52,24 +52,36 @@ fail() { log "ERROR" "[FAIL] $*"; FAILURES=$((FAILURES + 1)); }
 BIND_HOST="${PROXY_HTTP_BIND_IP:-${PROXY_BIND_IP:-127.0.0.1}}"
 [[ "${BIND_HOST}" == "0.0.0.0" ]] && BIND_HOST="127.0.0.1"
 PROXY_URL="http://${BIND_HOST}:${PROXY_HTTP_PUBLISHED_PORT:-8080}"
+LOGIN_DIRECT_URL="http://${BIND_HOST}:${LOGIN_HTTP_PUBLISHED_PORT:-3000}"
 TIMEOUT="${SMOKE_TEST_TIMEOUT:-15}"
 
-check_http_internal() {
-  local path="$1"
-  local expected_regex="$2"
-  local label="$3"
+SMOKE_PROFILE="$(active_profile)"
+DETECTED_RUNNING="$(detect_running_profile)"
+case "${DETECTED_RUNNING}" in
+  a|b|c|baseline) SMOKE_PROFILE="${DETECTED_RUNNING}" ;;
+esac
+
+check_http_url() {
+  local base_url="$1"
+  local path="$2"
+  local expected_regex="$3"
+  local label="$4"
   local code
   code="$(curl -sS -o /dev/null -w '%{http_code}' -m "${TIMEOUT}" \
     -H "Host: ${ZITADEL_DOMAIN}" \
     -H "X-Forwarded-Proto: ${ZITADEL_PUBLIC_SCHEME:-https}" \
     -H "X-Forwarded-Host: ${ZITADEL_DOMAIN}" \
-    "${PROXY_URL}${path}" 2>/dev/null || true)"
+    "${base_url}${path}" 2>/dev/null || true)"
   [[ -z "${code}" ]] && code="000"
   if [[ "${code}" =~ ${expected_regex} ]]; then
     pass "Internal ${label} (${path}) -> HTTP ${code}"
   else
     fail "Internal ${label} (${path}) -> HTTP ${code} (expected /${expected_regex}/)"
   fi
+}
+
+check_http_internal() {
+  check_http_url "${PROXY_URL}" "$1" "$2" "$3"
 }
 
 validate_oidc_discovery_json() {
@@ -151,11 +163,25 @@ except Exception:
 }
 
 if [[ "${RUN_INTERNAL}" == "true" ]]; then
-  log "INFO" "Running internal smoke tests against ${PROXY_URL} (Host: ${ZITADEL_DOMAIN})..."
+  log "INFO" "Running internal smoke tests [profile=${SMOKE_PROFILE}] against ${PROXY_URL} (Host: ${ZITADEL_DOMAIN})..."
   check_http_internal "/debug/ready" "^200$" "ZITADEL readiness"
-  check_http_internal "/ui/v2/login/healthy" "^200$" "Login V2 health"
-  check_http_internal "/ui/v2/login" "^(200|30[1278])$" "Login V2 UI"
-  check_http_internal "/debug/metrics" "^404$" "Metrics blocked on web entrypoint"
+  case "${SMOKE_PROFILE}" in
+    b)
+      check_http_url "${LOGIN_DIRECT_URL}" "/ui/v2/login/healthy" "^200$" "Login V2 direct health"
+      check_http_url "${LOGIN_DIRECT_URL}" "/ui/v2/login" "^(200|30[1278])$" "Login V2 direct UI"
+      check_http_internal "/debug/metrics" "^404$" "Metrics disabled on zitadel-api"
+      ;;
+    c)
+      check_http_internal "/debug/healthz" "^200$" "ZITADEL healthz (Profile C Login V1 mode)"
+      check_http_internal "/debug/metrics" "^404$" "Metrics disabled on zitadel-api"
+      pass "Internal Login V2 container skipped (disabled in Profile C; built-in Login V1 active)"
+      ;;
+    *)
+      check_http_internal "/ui/v2/login/healthy" "^200$" "Login V2 health"
+      check_http_internal "/ui/v2/login" "^(200|30[1278])$" "Login V2 UI"
+      check_http_internal "/debug/metrics" "^404$" "Metrics blocked on web entrypoint"
+      ;;
+  esac
 
   oidc_body="$(curl -fsS -m "${TIMEOUT}" \
     -H "Host: ${ZITADEL_DOMAIN}" \
@@ -185,6 +211,8 @@ if [[ "${RUN_EXTERNAL}" == "true" ]]; then
   [[ -z "${ext_login_code}" ]] && ext_login_code="000"
   if [[ "${ext_login_code}" == "200" ]]; then
     pass "External Login V2 health -> HTTP 200"
+  elif [[ "${SMOKE_PROFILE}" == "c" && "${ext_login_code}" == "404" ]]; then
+    warn "External /ui/v2/login/healthy returned HTTP 404 under Profile C (apply nginx/auth.ewapp.com.ar.profile-c.conf.example to alias it to /debug/ready)"
   else
     fail "External Login V2 health -> HTTP ${ext_login_code}"
   fi

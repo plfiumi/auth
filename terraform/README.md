@@ -10,6 +10,7 @@ Manage eWapp's ZITADEL organization, login/MFA/password/lockout policies, projec
 - `zitadel_project.ewapp`: Enforces `has_project_check = true` and `project_role_check = true` by default so unlicensed users cannot authenticate.
 - `zitadel_project_role` (`admin`, `user`) & `zitadel_application_oidc.web`: Production PKCE OIDC app (`dev_mode = false`, JWT role assertions).
 - `zitadel_org.licensed` & `zitadel_project_grant.licensed`: Declarative multi-tenant licensing for B2B customers / third-party organizations via `var.licensed_orgs`.
+- `zitadel_email_provider_smtp.mail_relay` *(optional, enabled with `manage_email_provider = true`)*: Configures ZITADEL's active SMTP provider to route outgoing emails through the internal `mail-relay` sidecar (`mail-relay:2525`), whose upstream backend (`brevo`, `brevo-smtp`, `smtp`, `log`) is controlled via `MAIL_PROVIDER` in `.env`.
 
 ## Prerequisites
 
